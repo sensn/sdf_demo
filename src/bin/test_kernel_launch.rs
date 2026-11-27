@@ -4,8 +4,6 @@
 
 #[path = "../app_state.rs"]
 mod app_state;
-#[path = "../gpu.rs"]
-mod gpu;
 #[path = "../gpu_iced.rs"]
 mod gpu_iced;
 #[path = "../kernel/mod.rs"]
@@ -14,10 +12,12 @@ mod kernel;
 mod sdf_preprocessor;
 
 use app_state::ApplicationState;
-use gpu::GpuPipeline;
+use gpu_iced::SdfPipeline;
+use iced::widget::shader::Pipeline;
 use std::sync::{Arc, Mutex};
 
-fn main() {
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
     // Headless-Instanz (kein Surface) — Adapter/Device wie im View.
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
@@ -26,26 +26,30 @@ fn main() {
         memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
         display: None,
     });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    }))
-    .expect("Kein GPU-Adapter (headless)");
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("headless-test"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default(),
-        ..Default::default()
-    }))
-    .expect("Device-Anfrage fehlgeschlagen");
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })
+        .await
+        .expect("Kein GPU-Adapter (headless)");
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("headless-test"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        })
+        .await
+        .expect("Device-Anfrage fehlgeschlagen");
 
     // Pipeline ohne Surface initialisieren — kompiliert den Kernel.
     let width = 64u32;
     let height = 64u32;
-    let mut pipeline =
-        GpuPipeline::new_headless(&device, &queue, width, height).expect("Pipeline-Init fehlgeschlagen");
+    let mut pipeline = SdfPipeline::new(&device, &queue, wgpu::TextureFormat::Bgra8UnormSrgb);
+    pipeline.resize(width, height);
 
     let state = Arc::new(Mutex::new(ApplicationState::default()));
     {
@@ -55,11 +59,14 @@ fn main() {
         // Ein Kernel-Launch — triggert den CubeCL-Kernel-Compile (WGSL).
         pipeline.launch_kernel(width, height, &s, 0.0);
     }
+
     // Readback: Output-Buffer lesen und Pixel-Statistik prüfen.
     let pixels = pipeline
         .client
-        .read(vec![pipeline.output_handle.clone()])
+        .read_async(vec![pipeline.output_handle.clone()])
+        .await
         .expect("Output-Readback fehlgeschlagen");
+
     let bytes = &pixels[0];
     let floats: &[f32] = bytemuck::cast_slice(bytes);
     let n = floats.len() / 3;
