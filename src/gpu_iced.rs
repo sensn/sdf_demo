@@ -17,12 +17,20 @@ use cubecl_runtime::server::Handle;
 use cubecl_wgpu::{init_device, RuntimeOptions, WgpuRuntime, WgpuSetup};
 //INIT
 use std::sync::OnceLock;
+use cubecl::num_traits::NumCast;
 
 static WGPU_ADAPTER: OnceLock<(wgpu::Instance, wgpu::Adapter)> = OnceLock::new();
 
 
 /// GPU float type — centralized precision control (see gpu.rs).
-pub type GpuFloat = f32;
+pub type GpuFloat = half::f16;
+
+
+#[inline]
+pub fn to_gpu<T: NumCast>(val: T) -> GpuFloat {
+    NumCast::from(val).unwrap()
+}
+
 
 // =========================================================================
 // Constants (ported from gpu.rs)
@@ -225,7 +233,9 @@ impl SdfPipeline {
     /// Wird aus `SdfPrimitive::prepare` aufgerufen (gleiche Queue → Ordnung garantiert).
     pub fn run_frame(&mut self, s: &ApplicationState, w: u32, h: u32, time: f32) {
         self.write_state_buffers(s);
-        self.launch_kernel(w, h, s, time);
+       // self.launch_kernel(w, h, s, time);
+       self.launch_kernel(w, h, s, to_gpu(time));
+
     }
 
     /// Blit: Raymarch-Buffer → Surface-Back-Buffer (eigener Encoder/Submit).

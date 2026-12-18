@@ -6,6 +6,7 @@
 //! die Tensor-4/5/6-Register-Arrays, die jede Frame per `queue.write_buffer`
 //! in die cubecl-Buffer geschrieben werden.
 
+use crate::gpu_iced::to_gpu;
 /// Kompilierte Kernel-Register (Tensor 4/5/6) — Reihenfolge ist ABI mit
 /// src/kernel.rs (env/arch/fold-Blöcke). NICHT umsortieren!
 #[derive(Clone, Debug)]
@@ -302,13 +303,13 @@ impl ApplicationState {
             position: GpuVec3Launch {
                 // Wenn deine State-Variablen (cam_x, etc.) normale f32 sind,
                 // mappen sie direkt ohne Cast, solange GpuFloat = f32 ist.
-                x: self.cam_x as GpuFloat,
-                y: self.cam_y as GpuFloat,
-                z: self.cam_z as GpuFloat,
-                _pad: 0.0_f32 as GpuFloat, // Verhindert future-incompatibility Warnungen
+                x: to_gpu(self.cam_x),
+                y: to_gpu(self.cam_y),
+                z: to_gpu(self.cam_z),
+                _pad: to_gpu(0.0_f32), // Verhindert future-incompatibility Warnungen
             },
-            yaw: self.cam_yaw as GpuFloat,
-            pitch: self.cam_pitch as GpuFloat,
+            yaw: to_gpu(self.cam_yaw),
+            pitch: to_gpu(self.cam_pitch),
         }
     }
     /// Slots-Tensor: Packt alle parallelen Slot-Vektoren in das vom 
@@ -325,7 +326,7 @@ pub fn scene_data(&self) -> Vec<GpuFloat> {
     const TOTAL_SIZE: usize = (MAX_SLOTS * 8) + (MAX_SLOTS * 4) + (MAX_SLOTS * 3);
     
     // Mit typisierten Nullen vorinitialisieren (GpuFloat)
-    let mut packed_data = vec![0.0_f32 as GpuFloat; TOTAL_SIZE];
+    let mut packed_data = vec![to_gpu(0.0_f32); TOTAL_SIZE];
     
     // Exakte Start-Offsets im Ziel-Array definieren
     let slots_offset = 0;
@@ -338,28 +339,28 @@ pub fn scene_data(&self) -> Vec<GpuFloat> {
 
         // 1. SKALARE & POSITIONS-SLOTS PACKEN (Stride 8)
         let s_base = slots_offset + (i * 8);
-        packed_data[s_base]     = self.slot_types[i] as GpuFloat;      // Typ
-        packed_data[s_base + 1] = self.slot_sizes[i] as GpuFloat;      // Größe (Scale)
-        packed_data[s_base + 2] = self.slot_offsets_x[i] as GpuFloat;  // Position X
-        packed_data[s_base + 3] = self.slot_offsets_y[i] as GpuFloat;  // Position Y
-        packed_data[s_base + 4] = self.slot_offsets_z[i] as GpuFloat;  // Position Z
-        packed_data[s_base + 5] = self.slot_r[i] as GpuFloat;          // Farbe R
-        packed_data[s_base + 6] = self.slot_g[i] as GpuFloat;          // Farbe G
-        packed_data[s_base + 7] = self.slot_b[i] as GpuFloat;          // Farbe B
+        packed_data[s_base]     = to_gpu(self.slot_types[i]);      // Typ
+        packed_data[s_base + 1] = to_gpu(self.slot_sizes[i]);      // Größe (Scale)
+        packed_data[s_base + 2] = to_gpu(self.slot_offsets_x[i]);  // Position X
+        packed_data[s_base + 3] = to_gpu(self.slot_offsets_y[i]);  // Position Y
+        packed_data[s_base + 4] = to_gpu(self.slot_offsets_z[i]);  // Position Z
+        packed_data[s_base + 5] = to_gpu(self.slot_r[i]);          // Farbe R
+        packed_data[s_base + 6] = to_gpu(self.slot_g[i]);          // Farbe G
+        packed_data[s_base + 7] = to_gpu(self.slot_b[i]);          // Farbe B
 
         // 2. MATERIALIEN PACKEN (Stride 4)
         let m_base = materials_offset + (i * 4);
-        packed_data[m_base]     = self.slot_roughness[i] as GpuFloat;
-        packed_data[m_base + 1] = self.slot_metallic[i] as GpuFloat;
-        packed_data[m_base + 2] = self.slot_emissive[i] as GpuFloat;
-        packed_data[m_base + 3] = self.slot_specular[i] as GpuFloat;
+        packed_data[m_base]     = to_gpu(self.slot_roughness[i]);
+        packed_data[m_base + 1] = to_gpu(self.slot_metallic[i]);
+        packed_data[m_base + 2] = to_gpu(self.slot_emissive[i]);
+        packed_data[m_base + 3] = to_gpu(self.slot_specular[i]);
 
         // 3. ROTATIONEN PACKEN (Stride 3)
         // 🟢 FIX: Deklaration von r_base wieder hinzugefügt!
         let r_base = rotations_offset + (i * 3);
-        packed_data[r_base]     = *self.slot_rot_x.get(i).unwrap_or(&0.0_f32) as GpuFloat;
-        packed_data[r_base + 1] = *self.slot_rot_y.get(i).unwrap_or(&0.0_f32) as GpuFloat;
-        packed_data[r_base + 2] = *self.slot_rot_z.get(i).unwrap_or(&0.0_f32) as GpuFloat;
+        packed_data[r_base]     = to_gpu(*self.slot_rot_x.get(i).unwrap_or(&0.0_f32));
+        packed_data[r_base + 1] = to_gpu(*self.slot_rot_y.get(i).unwrap_or(&0.0_f32));
+        packed_data[r_base + 2] = to_gpu(*self.slot_rot_z.get(i).unwrap_or(&0.0_f32));
     }
 
     // 🟢 SDF-OBJEKT-TENSOR: Das gebackene Grid hängt NICHT mehr am
@@ -372,18 +373,18 @@ pub fn scene_data(&self) -> Vec<GpuFloat> {
 /// Ersetzt `scene_data()` + Offsets zugunsten eines eigenen GPU-Buffers.
 pub fn slots_data(&self) -> Vec<GpuFloat> {
     const MAX_SLOTS: usize = 100;
-    let mut packed = vec![0.0_f32 as GpuFloat; MAX_SLOTS * 8];
+    let mut packed = vec![to_gpu(0.0_f32); MAX_SLOTS * 8];
     for i in 0..self.slot_types.len() {
         if i >= MAX_SLOTS { break; }
         let base = i * 8;
-        packed[base]     = self.slot_types[i] as GpuFloat;
-        packed[base + 1] = self.slot_sizes[i] as GpuFloat;
-        packed[base + 2] = self.slot_offsets_x[i] as GpuFloat;
-        packed[base + 3] = self.slot_offsets_y[i] as GpuFloat;
-        packed[base + 4] = self.slot_offsets_z[i] as GpuFloat;
-        packed[base + 5] = self.slot_r[i] as GpuFloat;
-        packed[base + 6] = self.slot_g[i] as GpuFloat;
-        packed[base + 7] = self.slot_b[i] as GpuFloat;
+        packed[base]     = to_gpu(self.slot_types[i]);
+        packed[base + 1] = to_gpu(self.slot_sizes[i]);
+        packed[base + 2] = to_gpu(self.slot_offsets_x[i]);
+        packed[base + 3] = to_gpu(self.slot_offsets_y[i]);
+        packed[base + 4] = to_gpu(self.slot_offsets_z[i]);
+        packed[base + 5] = to_gpu(self.slot_r[i]);
+        packed[base + 6] = to_gpu(self.slot_g[i]);
+        packed[base + 7] = to_gpu(self.slot_b[i]);
     }
     packed
 }
@@ -391,14 +392,14 @@ pub fn slots_data(&self) -> Vec<GpuFloat> {
 /// 🟢 OPTIMIZATION 1: Materialien separat packen (Stride 4 → Flat-F32-Buffer).
 pub fn materials_data(&self) -> Vec<GpuFloat> {
     const MAX_SLOTS: usize = 100;
-    let mut packed = vec![0.0_f32 as GpuFloat; MAX_SLOTS * 4];
+    let mut packed = vec![to_gpu(0.0_f32); MAX_SLOTS * 4];
     for i in 0..self.slot_types.len() {
         if i >= MAX_SLOTS { break; }
         let base = i * 4;
-        packed[base]     = self.slot_roughness[i] as GpuFloat;
-        packed[base + 1] = self.slot_metallic[i] as GpuFloat;
-        packed[base + 2] = self.slot_emissive[i] as GpuFloat;
-        packed[base + 3] = self.slot_specular[i] as GpuFloat;
+        packed[base]     = to_gpu(self.slot_roughness[i]);
+        packed[base + 1] = to_gpu(self.slot_metallic[i]);
+        packed[base + 2] = to_gpu(self.slot_emissive[i]);
+        packed[base + 3] = to_gpu(self.slot_specular[i]);
     }
     packed
 }
@@ -406,13 +407,13 @@ pub fn materials_data(&self) -> Vec<GpuFloat> {
 /// 🟢 OPTIMIZATION 1: Rotationen separat packen (Stride 3 → Flat-F32-Buffer).
 pub fn rotations_data(&self) -> Vec<GpuFloat> {
     const MAX_SLOTS: usize = 100;
-    let mut packed = vec![0.0_f32 as GpuFloat; MAX_SLOTS * 3];
+    let mut packed = vec![to_gpu(0.0_f32); MAX_SLOTS * 3];
     for i in 0..self.slot_types.len() {
         if i >= MAX_SLOTS { break; }
         let base = i * 3;
-        packed[base]     = *self.slot_rot_x.get(i).unwrap_or(&0.0_f32) as GpuFloat;
-        packed[base + 1] = *self.slot_rot_y.get(i).unwrap_or(&0.0_f32) as GpuFloat;
-        packed[base + 2] = *self.slot_rot_z.get(i).unwrap_or(&0.0_f32) as GpuFloat;
+        packed[base]     = to_gpu(*self.slot_rot_x.get(i).unwrap_or(&0.0_f32));
+        packed[base + 1] = to_gpu(*self.slot_rot_y.get(i).unwrap_or(&0.0_f32));
+        packed[base + 2] = to_gpu(*self.slot_rot_z.get(i).unwrap_or(&0.0_f32));
     }
     packed
 }
@@ -431,7 +432,7 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
     const N: usize = MAX_SDF_OBJECTS;
     let grid_count = SDF_GRID_COUNT;
     let total = N * SDF_HEADER_STRIDE + N * grid_count;
-    let mut packed = vec![0.0_f32 as GpuFloat; total];
+    let mut packed = vec![to_gpu(0.0_f32); total];
 
     // Leeres "weit weg"-Grid für inaktive Slots (prozessweit geteilt).
     static EMPTY_GRID: std::sync::OnceLock<Arc<Vec<f32>>> = std::sync::OnceLock::new();
@@ -464,25 +465,25 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
         let hdr = slot * SDF_HEADER_STRIDE;
         let active = self.sdf_active.get(slot).copied().unwrap_or(false)
             && !self.sdf_paths.get(slot).map(|s| s.is_empty()).unwrap_or(true);
-        packed[hdr]     = if active { 1.0 as GpuFloat } else { 0.0 as GpuFloat };
-        packed[hdr + 1] = crate::gpu_iced::SDF_GRID_RES as f32 as GpuFloat; // res
-        packed[hdr + 2] = *self.sdf_sizes.get(slot).unwrap_or(&4.0) as GpuFloat;
-        packed[hdr + 3] = 0.0 as GpuFloat; // pad
-        packed[hdr + 4] = *self.sdf_center_x.get(slot).unwrap_or(&0.0) as GpuFloat;
-        packed[hdr + 5] = *self.sdf_center_y.get(slot).unwrap_or(&0.0) as GpuFloat;
-        packed[hdr + 6] = *self.sdf_center_z.get(slot).unwrap_or(&0.0) as GpuFloat;
-        packed[hdr + 7] = 0.0 as GpuFloat; // pad
-        packed[hdr + 8]  = *self.sdf_rot_x.get(slot).unwrap_or(&0.0) as GpuFloat;
-        packed[hdr + 9]  = *self.sdf_rot_y.get(slot).unwrap_or(&0.0) as GpuFloat;
-        packed[hdr + 10] = *self.sdf_rot_z.get(slot).unwrap_or(&0.0) as GpuFloat;
-        packed[hdr + 11] = 0.0 as GpuFloat; // pad
-        packed[hdr + 12] = *self.sdf_r.get(slot).unwrap_or(&0.85) as GpuFloat;
-        packed[hdr + 13] = *self.sdf_g.get(slot).unwrap_or(&0.7) as GpuFloat;
-        packed[hdr + 14] = *self.sdf_b.get(slot).unwrap_or(&0.3) as GpuFloat;
-        packed[hdr + 15] = *self.sdf_roughness.get(slot).unwrap_or(&0.35) as GpuFloat;
-        packed[hdr + 16] = *self.sdf_metallic.get(slot).unwrap_or(&0.8) as GpuFloat;
-        packed[hdr + 17] = *self.sdf_emissive.get(slot).unwrap_or(&0.0) as GpuFloat;
-        packed[hdr + 18] = *self.sdf_specular.get(slot).unwrap_or(&0.5) as GpuFloat;
+        packed[hdr]     = if active { to_gpu(1.0) } else { to_gpu(0.0) };
+        packed[hdr + 1] = to_gpu(crate::gpu_iced::SDF_GRID_RES as f32); // res
+        packed[hdr + 2] = to_gpu(*self.sdf_sizes.get(slot).unwrap_or(&4.0));
+        packed[hdr + 3] = to_gpu(0.0); // pad
+        packed[hdr + 4] = to_gpu(*self.sdf_center_x.get(slot).unwrap_or(&0.0));
+        packed[hdr + 5] = to_gpu(*self.sdf_center_y.get(slot).unwrap_or(&0.0));
+        packed[hdr + 6] = to_gpu(*self.sdf_center_z.get(slot).unwrap_or(&0.0));
+        packed[hdr + 7] = to_gpu(0.0); // pad
+        packed[hdr + 8]  = to_gpu(*self.sdf_rot_x.get(slot).unwrap_or(&0.0));
+        packed[hdr + 9]  = to_gpu(*self.sdf_rot_y.get(slot).unwrap_or(&0.0));
+        packed[hdr + 10] = to_gpu(*self.sdf_rot_z.get(slot).unwrap_or(&0.0));
+        packed[hdr + 11] = to_gpu(0.0); // pad
+        packed[hdr + 12] = to_gpu(*self.sdf_r.get(slot).unwrap_or(&0.85));
+        packed[hdr + 13] = to_gpu(*self.sdf_g.get(slot).unwrap_or(&0.7));
+        packed[hdr + 14] = to_gpu(*self.sdf_b.get(slot).unwrap_or(&0.3));
+        packed[hdr + 15] = to_gpu(*self.sdf_roughness.get(slot).unwrap_or(&0.35));
+        packed[hdr + 16] = to_gpu(*self.sdf_metallic.get(slot).unwrap_or(&0.8));
+        packed[hdr + 17] = to_gpu(*self.sdf_emissive.get(slot).unwrap_or(&0.0));
+        packed[hdr + 18] = to_gpu(*self.sdf_specular.get(slot).unwrap_or(&0.5));
         // 19..23 pad — bleiben 0 (vec-initialisiert)
     }
 
@@ -491,7 +492,7 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
         let g_base = N * SDF_HEADER_STRIDE + slot * grid_count;
         let grid = &grids[slot];
         for (k, val) in grid.iter().enumerate() {
-            packed[g_base + k] = *val as GpuFloat;
+            packed[g_base + k] = to_gpu(*val);
         }
     }
 
@@ -502,75 +503,75 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
    pub fn env_launch(&self) -> EnvSettingsLaunch<GpuFloat> {
         EnvSettingsLaunch::<GpuFloat> {
             key_light_pos: GpuVec3Launch {
-                x: self.key_light_x as GpuFloat,
-                y: self.key_light_y as GpuFloat,
-                z: self.key_light_z as GpuFloat,
-                _pad: 0.0_f32 as GpuFloat,
+                x: to_gpu(self.key_light_x),
+                y: to_gpu(self.key_light_y),
+                z: to_gpu(self.key_light_z),
+                _pad: to_gpu(0.0_f32),
             },
-            light_intensity: self.light_intensity as GpuFloat,
+            light_intensity: to_gpu(self.light_intensity),
             key_color: GpuVec3Launch {
-                x: self.key_r as GpuFloat,
-                y: self.key_g as GpuFloat,
-                z: self.key_b as GpuFloat,
-                _pad: 0.0_f32 as GpuFloat,
+                x: to_gpu(self.key_r),
+                y: to_gpu(self.key_g),
+                z: to_gpu(self.key_b),
+                _pad: to_gpu(0.0_f32),
             },
-            ambient_strength: self.ambient_strength as GpuFloat,
+            ambient_strength: to_gpu(self.ambient_strength),
             bg_color: GpuVec3Launch {
-                x: self.bg_r as GpuFloat,
-                y: self.bg_g as GpuFloat,
-                z: self.bg_b as GpuFloat,
-                _pad: 0.0_f32 as GpuFloat,
+                x: to_gpu(self.bg_r),
+                y: to_gpu(self.bg_g),
+                z: to_gpu(self.bg_b),
+                _pad: to_gpu(0.0_f32),
             },
             // 🟢 KORREKTUR: Typparameter auf GpuFloat umgestellt
             fog_color: GpuVec3Launch::<GpuFloat> {
-                x: self.fog_r as GpuFloat,
-                y: self.fog_g as GpuFloat,
-                z: self.fog_b as GpuFloat,
-                _pad: 0.0_f32 as GpuFloat,
+                x: to_gpu(self.fog_r),
+                y: to_gpu(self.fog_g),
+                z: to_gpu(self.fog_b),
+                _pad: to_gpu(0.0_f32),
             },
-            fog_density: self.fog_density as GpuFloat,
+            fog_density: to_gpu(self.fog_density),
             // Ein Boolean bleibt im Host-Struct erhalten, da CubeLaunch ihn für den Verzweigungs-Zustand mappt
             fog_enabled: self.fog_enabled, 
             
             // 🟢 PARAM-GUI: Atmosphäre & Lighting
             volumetric_fog_steps: self.volumetric_fog_steps, // bleibt Ganzzahl (u32/i32)
-            fog_density_falloff: self.fog_density_falloff as GpuFloat,
+            fog_density_falloff: to_gpu(self.fog_density_falloff),
             
             // 🟢 NEU: Die erweiterten Nebelsteuerungsparameter übergeben
-            min_height_falloff: self.min_height_falloff as GpuFloat,
-            max_optical_depth: self.max_optical_depth as GpuFloat,
-            fog_sample_offset: self.fog_sample_offset as GpuFloat,
+            min_height_falloff: to_gpu(self.min_height_falloff),
+            max_optical_depth: to_gpu(self.max_optical_depth),
+            fog_sample_offset: to_gpu(self.fog_sample_offset),
             
             ao_iterations: self.ao_iterations, // bleibt Ganzzahl
-            shadow_softness_k: self.shadow_softness_k as GpuFloat,
+            shadow_softness_k: to_gpu(self.shadow_softness_k),
         }
     }
 
     /// Architektur-Struct (ersetzt Tensor 5 / arch_data()[12]).
     pub fn arch_launch(&self) -> ArchParamsLaunch<GpuFloat> {
         ArchParamsLaunch::<GpuFloat> {
-            pillar_dist: self.pillar_dist as GpuFloat,
-            pillar_thick: self.pillar_thick as GpuFloat,
-            room_height: self.room_height as GpuFloat,
-            ceiling_thick: self.ceiling_thick as GpuFloat,
-            arch_radius: self.arch_radius as GpuFloat,
-            arch_height: self.arch_height as GpuFloat,
-            decor_freq: self.decor_freq as GpuFloat,
-            decor_depth: self.decor_depth as GpuFloat,
-            decor_thick: self.decor_thick as GpuFloat,
+            pillar_dist: to_gpu(self.pillar_dist),
+            pillar_thick: to_gpu(self.pillar_thick),
+            room_height: to_gpu(self.room_height),
+            ceiling_thick: to_gpu(self.ceiling_thick),
+            arch_radius: to_gpu(self.arch_radius),
+            arch_height: to_gpu(self.arch_height),
+            decor_freq: to_gpu(self.decor_freq),
+            decor_depth: to_gpu(self.decor_depth),
+            decor_thick: to_gpu(self.decor_thick),
         }
     }
 
     /// Faltungs-Struct (ersetzt Tensor 6 / fold_data()[4]).
     pub fn fold_launch(&self) -> FoldParamsLaunch<GpuFloat> {
         FoldParamsLaunch::<GpuFloat> {
-            cell_size: self.cell_size as GpuFloat,
+            cell_size: to_gpu(self.cell_size),
             // 🟢 KORREKTUR: Multiplikation mit typisiertem Suffix, um Fallback-Warnungen zu umgehen
-            half_cell: (self.cell_size * 0.5_f32) as GpuFloat,
-            fold_speed: self.fold_speed as GpuFloat,
+            half_cell: to_gpu(self.cell_size * 0.5_f32),
+            fold_speed: to_gpu(self.fold_speed),
             // 🟢 PARAM-GUI: Infinite Repetition
-            pillar_spacing: self.pillar_spacing as GpuFloat,
-            pillar_height: self.pillar_height as GpuFloat,
+            pillar_spacing: to_gpu(self.pillar_spacing),
+            pillar_height: to_gpu(self.pillar_height),
         }
     }
 
@@ -582,7 +583,7 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
             time,
             width,
             height,
-            blend_factor: self.dynamic_blend_factor as GpuFloat,
+            blend_factor: to_gpu(self.dynamic_blend_factor),
             active_slots: self.active_slots_count as u32,
             shadow_mode: self.current_shadow_mode,
             enable_ao_mode: self.enable_ao_mode,
@@ -592,12 +593,12 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
             
             // 🟢 PARAM-GUI: Materialien & Reflexionen
             reflection_max_steps: self.reflection_max_steps, // bleibt u32 / Ganzzahl
-            reflection_roughness_gate: self.reflection_roughness_gate as GpuFloat,
-            fresnel_strength_factor: self.fresnel_strength_factor as GpuFloat,
-            pillar_roughness: self.pillar_roughness as GpuFloat,
+            reflection_roughness_gate: to_gpu(self.reflection_roughness_gate),
+            fresnel_strength_factor: to_gpu(self.fresnel_strength_factor),
+            pillar_roughness: to_gpu(self.pillar_roughness),
 
             // 🟢 SDF-OBJEKT-TENSOR: Zentrum/Größe/PBR pro Slot im Objekt-Tensor.
-            bounding_sphere_radius_offset: self.bounding_sphere_radius_offset as GpuFloat,
+            bounding_sphere_radius_offset: to_gpu(self.bounding_sphere_radius_offset),
         }
     }
 
