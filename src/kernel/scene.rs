@@ -8,6 +8,18 @@ use cubecl::prelude::*;
 use super::objects::{evaluate_dynamic_crystal, evaluate_dynamic_gyroid, evaluate_dynamic_torus};
 use super::types::{ArchParams, FoldParams, SdfResult, Vec3};
 
+/// Smooth-Min-Blend (identisch zur früheren Inline-Logik im Slot-Loop):
+/// erster Treffer (min_dist noch 1000) → d_obj direkt, sonst polynomialer Blend.
+#[cube]
+fn blend<F: Float>(min_dist: F, d_obj: F, blend_factor: F) -> F {
+    if min_dist > F::new(999.0) {
+        d_obj
+    } else {
+        let h = (blend_factor - (min_dist - d_obj).abs()).max(F::new(0.0)) / blend_factor;
+        min_dist.min(d_obj) - h * h * blend_factor * F::new(0.25)
+    }
+}
+
 #[cube]
 pub fn scene_sdf<F: Float>(
     p: Vec3<F>,
@@ -16,7 +28,7 @@ pub fn scene_sdf<F: Float>(
     active_slots: u32,
     slots: &Tensor<F>,           // 🟢 OPTIMIZATION 1: Flat f32 buffer for SlotData (100 * 8 = 800 f32)
     materials: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for MaterialData (100 * 4 = 400 f32)
-    rotations: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for RotationData (100 * 3 = 300 f32)
+    rotations: &Tensor<F>,       // 🟢 OPTIMIZATION A: CPU-precomputed 3×3-Matrix (100 * 9 = 900 f32)
     arch: ArchParams<F>,
     fold: FoldParams<F>,
 ) -> SdfResult<F> {
@@ -42,10 +54,10 @@ pub fn scene_sdf<F: Float>(
     let mut sum_w = F::new(0.0);
 
     // 🟢 OPTIMIZATION 1: Stride-Adressierung in den 3 separaten Buffern.
-    // SlotData stride = 8, MaterialData stride = 4, RotationData stride = 3.
+    // SlotData stride = 8, MaterialData stride = 4, RotationData stride = 9 (Optimierung A: 3×3-Matrix).
     let slots_stride = usize::new(8);
     let materials_stride = usize::new(4);
-    let rotations_stride = usize::new(3);
+    let rotations_stride = usize::new(9);
 
     let active_slots_us = usize::cast_from(active_slots);
 
@@ -67,49 +79,36 @@ pub fn scene_sdf<F: Float>(
             let obj_g: F = slots[slot_base + usize::new(6)];
             let obj_b: F = slots[slot_base + usize::new(7)];
 
-            let mat_base = i * materials_stride;
-            let obj_rough: F = materials[mat_base];
-            let obj_metal: F = materials[mat_base + usize::new(1)];
-            let obj_emiss: F = materials[mat_base + usize::new(2)];
-            let obj_spec: F = materials[mat_base + usize::new(3)];
-            
             let rot_base = i * rotations_stride;
-            let rot_x: F = rotations[rot_base];
-            let rot_y: F = rotations[rot_base + usize::new(1)];
-            let rot_z: F = rotations[rot_base + usize::new(2)];
-
-
-            // ... (Restlicher Schleifencode bleibt unberührt!)
-
 
             // 1. Die relative Position des Objekts berechnen (Translation)
             let shifted_p_x: F = p.x - offset_x;
             let shifted_p_y: F = p.y - offset_y;
             let shifted_p_z: F = p.z - offset_z;
-//=========================================================================
-            // TENSOR 7: Inverse Euler-Rotation des Objekt-Raums (Z -> Y -> X rueckwaerts)
-            // Standard-SDF-Transform: Punkt in den lokalen Objektraum drehen.
-            // Alle Rotationen 0 -> Identitaet (kein visueller Unterschied zu vorher).
-            // =========================================================================
-                    // Inverse Rotation um Z
-            let cz: F = rot_z.cos();
-            let sz: F = rot_z.sin();
-            let rx1: F = shifted_p_x * cz + shifted_p_y * sz;
-            let ry1: F = -shifted_p_x * sz + shifted_p_y * cz;
-            
-            // Inverse Rotation um Y
-            let cy: F = rot_y.cos();
-            let sy: F = rot_y.sin();
-            let rx2: F = rx1 * cy - shifted_p_z * sy;
-            let rz2: F = rx1 * sy + shifted_p_z * cy;
-            
-            // Inverse Rotation um X
-            let cx: F = rot_x.cos();
-            let sx: F = rot_x.sin();
-            let ry3: F = ry1 * cx + rz2 * sx;
-            let rz3: F = -ry1 * sx + rz2 * cx;
-            
-            // 💡 KORREKTUR: Expliziter Turbofisch, um Inferenzabbruch zu verhindern
+
+            //=================================================================
+            // 🟢 OPTIMIZATION A: Inverse Euler-Rotation als CPU-Precomputed
+            // 3×3-Matrix (Z -> Y -> X rueckwaerts) — 9 FMA statt 6 sin/cos.
+            // NOTE (Optimierung B): KEIN Bounding-Sphere-Skip auf shifted_p —
+            // die Objekte werden per Fold in JEDER Zelle wiederholt (kopien
+            // bei offset + k·cell); eine Kugel um das Slot-Offset würde ferne
+            // Kopien auslöschen. Das Trig-Skip passiert korrekt IN
+            // evaluate_dynamic_* auf dem gefalteten p_slot (objects.rs).
+            //=================================================================
+            let m00: F = rotations[rot_base];
+            let m01: F = rotations[rot_base + usize::new(1)];
+            let m02: F = rotations[rot_base + usize::new(2)];
+            let m10: F = rotations[rot_base + usize::new(3)];
+            let m11: F = rotations[rot_base + usize::new(4)];
+            let m12: F = rotations[rot_base + usize::new(5)];
+            let m20: F = rotations[rot_base + usize::new(6)];
+            let m21: F = rotations[rot_base + usize::new(7)];
+            let m22: F = rotations[rot_base + usize::new(8)];
+
+            let rx2: F = m00 * shifted_p_x + m01 * shifted_p_y + m02 * shifted_p_z;
+            let ry3: F = m10 * shifted_p_x + m11 * shifted_p_y + m12 * shifted_p_z;
+            let rz3: F = m20 * shifted_p_x + m21 * shifted_p_y + m22 * shifted_p_z;
+
             let rotated_p = Vec3::<F>::new(rx2, ry3, rz3);
 
             // =========================================================================
@@ -118,11 +117,9 @@ pub fn scene_sdf<F: Float>(
             let grid_p_x: F = rotated_p.x - cell_size * ((rotated_p.x + half_cell) / cell_size).floor();
             let grid_p_y: F = rotated_p.y - cell_size * ((rotated_p.y + half_cell) / cell_size).floor();
             let grid_p_z: F = rotated_p.z - cell_size * ((rotated_p.z + half_cell) / cell_size).floor();
-            
-            // 💡 KORREKTUR: Expliziter Turbofisch beim p_slot Konstruktor
+
             let p_slot = Vec3::<F>::new(grid_p_x, grid_p_y, grid_p_z);
 
-            // Ab hier laufen deine Auswertungen wie gewohnt weiter:
             let mut d_obj: F = F::new(1000.0);
             if obj_type == u32::new(1) {
                 d_obj = evaluate_dynamic_crystal::<F>(p_slot.clone(), time, obj_size);
@@ -141,20 +138,33 @@ pub fn scene_sdf<F: Float>(
                 min_dist = min_dist.min(d_obj) - h * h * blend_factor * F::new(0.25);
             }
 
-            // Unzerstörbarer, gewichteter Akkumulator für physikalische Eigenschaften
-           // let dist_max = d_obj.max(F::new(0.001)); 
-            //let w = F::new(1.0) / (dist_max * dist_max); // optimized
-            let dist_max = d_obj.max(F::new(0.025));  //f16
-let w = F::new(1.0) / (dist_max * dist_max);
+            //=================================================================
+            // 🟢 OPTIMIZATION C: Material-Reads nur bei potentiellem Beitrag.
+            // Der gewichtete PBR-Akkumulator (w = 1/max(d,0.025)²) liefert bei
+            // d > 0.5 einen Beitrag < 4 — bei mehreren Slots vernachlässigbar;
+            // Glow braucht nur `emissive`. Nur bei d < 0.5 (nah = sichtbar
+            // relevant) werden alle 4 Material-Floats gelesen.
+            //=================================================================
+            if d_obj < F::new(0.5) {
+                let mat_base = i * materials_stride;
+                let obj_rough: F = materials[mat_base];
+                let obj_metal: F = materials[mat_base + usize::new(1)];
+                let obj_emiss: F = materials[mat_base + usize::new(2)];
+                let obj_spec: F = materials[mat_base + usize::new(3)];
 
-            sum_r += obj_r * w;
-            sum_g += obj_g * w;
-            sum_b += obj_b * w;
-            sum_rough += obj_rough * w;
-            sum_metal += obj_metal * w;
-            sum_emiss += obj_emiss * w;
-            sum_spec += obj_spec * w;
-            sum_w += w;
+                // Unzerstörbarer, gewichteter Akkumulator für physikalische Eigenschaften
+                let dist_max = d_obj.max(F::new(0.025));
+                let w = F::new(1.0) / (dist_max * dist_max);
+
+                sum_r += obj_r * w;
+                sum_g += obj_g * w;
+                sum_b += obj_b * w;
+                sum_rough += obj_rough * w;
+                sum_metal += obj_metal * w;
+                sum_emiss += obj_emiss * w;
+                sum_spec += obj_spec * w;
+                sum_w += w;
+            }
         }
         i += usize::new(1);
     }
@@ -331,6 +341,45 @@ pub fn scene_sdf_normal<F: Float>(
     Vec3::<F>::new(out_x, out_y, out_z)
 }
 
+/// 🟢 OPTIMIZATION E: Normalen-Variante, die die zentrale Distanz `d0`
+/// (z. B. aus dem letzten Marsch-Schritt am Trefferpunkt) wiederverwendet —
+/// 3 statt 4 scene_sdf_dist-Aufrufe.
+#[cube]
+pub fn scene_sdf_normal_offsets<F: Float>(
+    p: Vec3<F>,
+    d0: F,
+    time: F,
+    blend_factor: F,
+    active_slots: u32,
+    slots: &Tensor<F>,
+    rotations: &Tensor<F>,
+    arch: ArchParams<F>,
+    fold: FoldParams<F>,
+) -> Vec3<F> {
+    let eps = F::new(0.002);
+    let p_x = Vec3::<F>::new(p.x + eps, p.y, p.z);
+    let p_y = Vec3::<F>::new(p.x, p.y + eps, p.z);
+    let p_z = Vec3::<F>::new(p.x, p.y, p.z + eps);
+    
+    let nx = scene_sdf_dist::<F>(p_x, time, blend_factor, active_slots, slots, rotations, arch.clone(), fold.clone()) - d0;
+    let ny = scene_sdf_dist::<F>(p_y, time, blend_factor, active_slots, slots, rotations, arch.clone(), fold.clone()) - d0;
+    let nz = scene_sdf_dist::<F>(p_z, time, blend_factor, active_slots, slots, rotations, arch, fold) - d0;
+    
+    let len_sq = nx * nx + ny * ny + nz * nz;
+    let mut out_x = F::new(0.0);
+    let mut out_y = F::new(1.0);
+    let mut out_z = F::new(0.0);
+
+    if len_sq > F::new(1e-12) {
+        let n = Vec3::<F>::new(nx, ny, nz).normalize();
+        out_x = n.x;
+        out_y = n.y;
+        out_z = n.z;
+    }
+
+    Vec3::<F>::new(out_x, out_y, out_z)
+}
+
 #[cube]
 pub fn scene_sdf_dist<F: Float>(
     p: Vec3<F>,
@@ -353,7 +402,7 @@ pub fn scene_sdf_dist<F: Float>(
 
     let mut min_dist = F::new(1000.0);
     let slots_stride = usize::new(8);
-    let rotations_stride = usize::new(3);
+    let rotations_stride = usize::new(9); // 🟢 OPTIMIZATION A: 3×3-Matrix (CPU-precomputed)
     let active_slots_us = usize::cast_from(active_slots);
 
     let mut i = usize::new(0);
@@ -372,47 +421,48 @@ pub fn scene_sdf_dist<F: Float>(
             let shifted_p_z: F = p.z - slots[slot_base + usize::new(4)];
 
             let rot_base = i * rotations_stride;
-            let rot_x: F = rotations[rot_base];
-            let rot_y: F = rotations[rot_base + usize::new(1)];
-            let rot_z: F = rotations[rot_base + usize::new(2)];
 
-            let cz: F = rot_z.cos();
-            let sz: F = rot_z.sin();
-            let rx1: F = shifted_p_x * cz + shifted_p_y * sz;
-            let ry1: F = -shifted_p_x * sz + shifted_p_y * cz;
+            //=================================================================
+            // 🟢 OPTIMIZATION A: Inverse Euler-Rotation als CPU-Precomputed
+            // 3×3-Matrix (Z -> Y -> X rueckwaerts) — 9 FMA statt 6 sin/cos.
+            // NOTE (Optimierung B): KEIN Bounding-Sphere-Skip auf shifted_p —
+            // die Objekte werden per Fold in JEDER Zelle wiederholt (kopien
+            // bei offset + k·cell); eine Kugel um das Slot-Offset würde ferne
+            // Kopien auslöschen. Das Trig-Skip passiert korrekt IN
+            // evaluate_dynamic_* auf dem gefalteten p_slot (objects.rs).
+            //=================================================================
+            let m00: F = rotations[rot_base];
+            let m01: F = rotations[rot_base + usize::new(1)];
+            let m02: F = rotations[rot_base + usize::new(2)];
+            let m10: F = rotations[rot_base + usize::new(3)];
+            let m11: F = rotations[rot_base + usize::new(4)];
+            let m12: F = rotations[rot_base + usize::new(5)];
+            let m20: F = rotations[rot_base + usize::new(6)];
+            let m21: F = rotations[rot_base + usize::new(7)];
+            let m22: F = rotations[rot_base + usize::new(8)];
 
-            let cy: F = rot_y.cos();
-            let sy: F = rot_y.sin();
-            let rx2: F = rx1 * cy - shifted_p_z * sy;
-            let rz2: F = rx1 * sy + shifted_p_z * cy;
+            let rx2: F = m00 * shifted_p_x + m01 * shifted_p_y + m02 * shifted_p_z;
+            let ry3: F = m10 * shifted_p_x + m11 * shifted_p_y + m12 * shifted_p_z;
+            let rz3: F = m20 * shifted_p_x + m21 * shifted_p_y + m22 * shifted_p_z;
 
-            let cx: F = rot_x.cos();
-            let sx: F = rot_x.sin();
-            let ry3: F = ry1 * cx + rz2 * sx;
-            let rz3: F = -ry1 * sx + rz2 * cx;
-
+            // UNENDLICHES RAUMFALTUNGS-GRID (auf rotierten lokalen Punkt)
             let p_slot = Vec3::<F>::new(
                 rx2 - cell_size * ((rx2 + half_cell) / cell_size).floor(),
                 ry3 - cell_size * ((ry3 + half_cell) / cell_size).floor(),
                 rz3 - cell_size * ((rz3 + half_cell) / cell_size).floor(),
             );
 
-            let mut d_obj: F = F::new(1000.0);
             if obj_type == u32::new(1) {
-                d_obj = evaluate_dynamic_crystal::<F>(p_slot.clone(), time, obj_size);
+                let d_obj = evaluate_dynamic_crystal::<F>(p_slot, time, obj_size);
+                min_dist = blend::<F>(min_dist, d_obj, blend_factor);
             }
             if obj_type == u32::new(2) {
-                d_obj = evaluate_dynamic_gyroid::<F>(p_slot.clone(), time, obj_size);
+                let d_obj = evaluate_dynamic_gyroid::<F>(p_slot, time, obj_size);
+                min_dist = blend::<F>(min_dist, d_obj, blend_factor);
             }
             if obj_type == u32::new(3) {
-                d_obj = evaluate_dynamic_torus::<F>(p_slot.clone(), time, obj_size);
-            }
-
-            if min_dist > F::new(999.0) {
-                min_dist = d_obj;
-            } else {
-                let h = (blend_factor - (min_dist - d_obj).abs()).max(F::new(0.0)) / blend_factor;
-                min_dist = min_dist.min(d_obj) - h * h * blend_factor * F::new(0.25);
+                let d_obj = evaluate_dynamic_torus::<F>(p_slot, time, obj_size);
+                min_dist = blend::<F>(min_dist, d_obj, blend_factor);
             }
         }
         i += usize::new(1);

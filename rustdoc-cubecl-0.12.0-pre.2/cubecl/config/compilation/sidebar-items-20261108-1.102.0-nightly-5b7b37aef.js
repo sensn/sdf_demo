@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["PROFILE_DEBUG_INFO"],"enum":["BoundsCheckMode","CompilationLogLevel","F16Evaluation","SpirvDebugFormat"],"fn":["effective_debug_info"],"struct":["CompilationConfig"]};

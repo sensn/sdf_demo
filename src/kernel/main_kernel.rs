@@ -12,10 +12,10 @@ use super::ao::calculate_ao;
 use super::fog::integrate_volumetric_fog;
 use super::pbr::{aces_tonemap, cook_torrance_light};
 use super::reflection::trace_reflection;
-use super::scene::{scene_sdf, scene_sdf_normal};
+use super::scene::{scene_sdf, scene_sdf_normal_offsets};
 use super::shadows::calculate_soft_shadow;
 use super::statue_grid::{calculate_normal, objects_min_bound_distance, scene_map_with_material, sdf_object_pbr};
-use super::types::{ArchParams, CameraSettings, EnvSettings, FoldParams, RenderSettings, Vec3};
+use super::types::{ArchParams, CameraSettings, EnvSettings, FoldParams, RenderSettings, SdfResult, Vec3};
 //
 // ALTE IMPORTS ENTFERNEN UND DURCH DIESE ERSETZEN:
 //use cubek::tile::{
@@ -187,6 +187,18 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
         let mut hit_mat_id = F::new(0.0);
 
         let mut ray_step = u32::new(0);
+
+        // 🟢 OPTIMIZATION E (Recycling): SdfResult + Distanz des letzten
+        // Marsch-Schritts. Der Hit-Test bricht bei d < eps ab — p ist dann
+        // exakt der Trefferpunkt, also ist step_res das Material AM Treffer
+        // und d die SDF-Distanz dort. Damit entfallen nach dem Marsch:
+        // 1× komplette scene_sdf (Material) + 1× scene_sdf_dist (Normal-Zentrum).
+        let mut hit_res = SdfResult::<F> {
+            d: F::new(0.0), r: F::new(0.55), g: F::new(0.52), b: F::new(0.5),
+            roughness: render.pillar_roughness, metallic: F::new(0.0),
+            emissive: F::new(0.0), specular: F::new(0.5),
+        };
+        let mut hit_d = F::new(0.001);
         
         // 🟢 OPTIMIZATION (Hot-Loop): Glow-Akkumulator
         let mut glow_r = F::new(0.0);
@@ -244,6 +256,17 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
             if !(d >= F::new(0.001)) {
                 hit_dist = t;
                 hit_mat_source = step_source;
+                // 🟢 OPTIMIZATION E: Material/Distanz des Treffer-Schritts merken
+                // (Feldweise Kopie — SdfResultExpand unterstützt kein ganzheitliches Assign).
+                hit_res.d = step_res.d;
+                hit_res.r = step_res.r;
+                hit_res.g = step_res.g;
+                hit_res.b = step_res.b;
+                hit_res.roughness = step_res.roughness;
+                hit_res.metallic = step_res.metallic;
+                hit_res.emissive = step_res.emissive;
+                hit_res.specular = step_res.specular;
+                hit_d = d;
                 break;
             }
             t += d;
@@ -278,18 +301,16 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
             let mut hit_spec = F::new(0.5);
 
             if hit_mat_source == u32::new(1) {
-                // Slot-Objekt: vollständiges Material aus der Szene.
-                let mat_res = scene_sdf::<F>(
-                    p.clone(), t_val, b_factor, render.active_slots, slots, materials, rotations,
-                    arch.clone(), fold.clone(),
-                );
-                hit_r = mat_res.r;
-                hit_g = mat_res.g;
-                hit_b = mat_res.b;
-                hit_rough = mat_res.roughness;
-                hit_metal = mat_res.metallic;
-                hit_emiss = mat_res.emissive;
-                hit_spec = mat_res.specular;
+                // Slot-Objekt: 🟢 OPTIMIZATION E — Material aus dem letzten
+                // Marsch-Schritt (p ist exakt der Trefferpunkt, step_res wurde
+                // dort ausgewertet). Kein 2. scene_sdf-Call nötig.
+                hit_r = hit_res.r;
+                hit_g = hit_res.g;
+                hit_b = hit_res.b;
+                hit_rough = hit_res.roughness;
+                hit_metal = hit_res.metallic;
+                hit_emiss = hit_res.emissive;
+                hit_spec = hit_res.specular;
             } else if hit_mat_source == u32::new(3) {
                 // Echtes Grid-Treffer: Albedo + PBR aus dem Slot-Header.
                 let pbr = sdf_object_pbr::<F>(objects, hit_mat_id);
@@ -320,8 +341,11 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
                 n_y = n.y;
                 n_z = n.z;
             } else {
-                let n = scene_sdf_normal::<F>(
-                    p.clone(), t_val, b_factor, render.active_slots, slots, materials, rotations,
+                // 🟢 OPTIMIZATION E: Normale mit wiederverwendeter Zentral-Distanz
+                // (hit_d aus dem Marsch-Schritt am Trefferpunkt) — 3 statt 4
+                // scene_sdf_dist-Aufrufe.
+                let n = scene_sdf_normal_offsets::<F>(
+                    p.clone(), hit_d, t_val, b_factor, render.active_slots, slots, rotations,
                     arch.clone(), fold.clone(),
                 );
                 n_x = n.x;

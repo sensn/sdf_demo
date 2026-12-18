@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["CopiedExpand","EnumerateExpand","FilterExpand","IterArg","MapExpand","RevExpand","SkipExpand","TakeExpand","ZipExpand"],"trait":["IndexedIteratorExpand","IntoIteratorExpand","IntoNumericExpand","IteratorExpand"]};

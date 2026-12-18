@@ -21,10 +21,16 @@ use cubecl::num_traits::NumCast;
 
 static WGPU_ADAPTER: OnceLock<(wgpu::Instance, wgpu::Adapter)> = OnceLock::new();
 
+/// 🟢 Test-Support: registriert Adapter/Instanz im OnceLock (Headless-Tests
+/// ohne `init_wgpu_adapter`-Task, siehe bin/test_kernel_launch.rs).
+pub fn set_wgpu_adapter(instance: wgpu::Instance, adapter: wgpu::Adapter) {
+    let _ = WGPU_ADAPTER.set((instance, adapter));
+}
+
 const VEC_N: u32 = 2;
 /// GPU float type — centralized precision control (see gpu.rs).
-pub type GpuFloat = half::f16;
-//pub type GpuFloat = f32;
+//pub type GpuFloat = half::f16;
+pub type GpuFloat = f32;
 
 #[inline]
 pub fn to_gpu<T: NumCast>(val: T) -> GpuFloat {
@@ -38,7 +44,9 @@ pub fn to_gpu<T: NumCast>(val: T) -> GpuFloat {
 pub const MAX_SLOTS: usize = 100;
 pub const SLOTS_COUNT: usize = MAX_SLOTS * 8; // 800
 pub const MATERIALS_COUNT: usize = MAX_SLOTS * 4; // 400
-pub const ROTATIONS_COUNT: usize = MAX_SLOTS * 3; // 300
+/// 🟢 OPTIMIZATION A: 9 floats pro Slot (inverse 3×3-Rotationsmatrix,
+/// CPU-precomputed statt 3 Euler-Winkel) — Stride 3 → 9.
+pub const ROTATIONS_COUNT: usize = MAX_SLOTS * 9; // 900
 
 pub const MAX_SDF_OBJECTS: usize = 4;
 pub const SDF_HEADER_STRIDE: usize = 24;
@@ -49,6 +57,8 @@ pub const SDF_OBJECTS_FLOATS: usize =
 
 pub const SLOTS_BYTES: usize = SLOTS_COUNT * 4;
 pub const MATERIALS_BYTES: usize = MATERIALS_COUNT * 4;
+/// 🟢 OPTIMIZATION A: Matrix-Stride 9 → immer 16-Byte-multiples Byte-Offset
+/// pro Slot (9×4 = 36 Bytes; Slot-Base i*9 Elemente bleibt ganzzahlig in f32).
 pub const ROTATIONS_BYTES: usize = ROTATIONS_COUNT * 4;
 pub const SDF_OBJECTS_BYTES: usize = SDF_OBJECTS_FLOATS * 4;
 

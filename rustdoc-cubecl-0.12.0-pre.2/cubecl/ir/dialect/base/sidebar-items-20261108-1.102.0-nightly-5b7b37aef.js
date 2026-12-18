@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["ptr_value_ty"],"trait":["BlockPtrExt","OperationExt","OperationPtrExt","RegionPtrExt","UniquedExt"]};

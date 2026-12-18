@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["MemoryEffect","ModRefResult","Speculatability"],"fn":["get_nested_memory_effects","get_nested_side_effects","has_memory_side_effects"],"trait":["ConditionallySpeculatable","MemoryEffectsOp"]};

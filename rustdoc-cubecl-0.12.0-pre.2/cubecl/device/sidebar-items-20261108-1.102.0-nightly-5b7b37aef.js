@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Device","DeviceKind","DeviceUnavailable","MetalDevice","RuntimeId","UtilizationUnavailable","WgpuBackend","WgpuDeviceKind"],"struct":["AmdDevice","CpuDevice","CudaDevice","DeviceDescription","DeviceId","DevicePower","DeviceTemperature","DeviceUtilization","WgpuDevice"]};

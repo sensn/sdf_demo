@@ -1,0 +1,39 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Mark a cube function, trait or implementation for expansion."><title>cube in cubecl::prelude - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="/-/rustdoc.static/${f}">`).join(""))</script><link rel="stylesheet" href="/-/rustdoc.static/normalize-9960930a.css"><link rel="stylesheet" href="/-/rustdoc.static/rustdoc-1f5a765c.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="/-/rustdoc.static/" data-current-crate="cubecl" data-themes="" data-resource-suffix="-20261108-1.102.0-nightly-5b7b37aef" data-rustdoc-version="1.102.0-nightly (5b7b37aef 2026-11-08)" data-channel="nightly" data-search-js="search-69faa2c4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="/-/rustdoc.static/storage-41dd4d93.js"></script><script defer src="sidebar-items-20261108-1.102.0-nightly-5b7b37aef.js"></script><script defer src="/-/rustdoc.static/main-b2682d9c.js"></script><noscript><link rel="stylesheet" href="/-/rustdoc.static/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="/-/rustdoc.static/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="/-/rustdoc.static/favicon-044be391.svg"></head><body class="rustdoc attr"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">cube</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../cubecl/index.html">cubecl</a><span class="version">0.12.0-pre.2</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">cube</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#arguments" title="Arguments">Arguments</a></li><li><a href="#trait-arguments" title="Trait arguments">Trait arguments</a></li><li><a href="#example" title="Example">Example</a></li><li><a href="#harness-example" title="Harness example">Harness example</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="index.html">In cubecl::<wbr>prelude</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">cubecl</a>::<wbr><a href="index.html">prelude</a></div><h1>Attribute Macro <span class="attr">cube</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="https://docs.rs/cubecl-macros/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_macros/lib.rs.html#84">Source</a> </span></div><pre class="rust item-decl"><code>#[cube]</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Mark a cube function, trait or implementation for expansion.</p>
+<h2 id="arguments"><a class="doc-anchor" href="#arguments">§</a>Arguments</h2>
+<ul>
+<li><code>launch</code> - generates a function to launch the kernel</li>
+<li><code>launch_unchecked</code> - generates a launch function without checks</li>
+<li><code>debug</code> - panics after generation to print the output to console</li>
+<li><code>create_dummy_kernel</code> - Generates a function to create a kernel without launching it. Used for
+testing.</li>
+<li><code>harness</code> - generates a <code>harness</code> function that runs the function on a single unit of a
+runtime and returns its result to the host, so a test can call <code>f::harness::&lt;R&gt;(..)</code> instead
+of writing a kernel, buffers and a read back by hand. Every parameter must be a scalar, a
+slice or array of scalars, a comptime scalar or a cube type that derives <code>CubeHarness</code>, and
+the function must return them or a tuple of them, or nothing when it writes into a mutable
+slice. The harness is gated:
+<ul>
+<li><code>harness</code> - same as <code>harness(cfg(test))</code></li>
+<li><code>harness(cfg(&lt;predicate&gt;))</code> - compiled under <code>#[cfg(&lt;predicate&gt;)]</code>. The predicate is
+evaluated in the crate using the macro, so <code>feature = "..."</code> names one of its features.</li>
+<li><code>harness(always)</code> - ungated</li>
+</ul>
+</li>
+</ul>
+<h2 id="trait-arguments"><a class="doc-anchor" href="#trait-arguments">§</a>Trait arguments</h2>
+<ul>
+<li><code>expand_base_traits</code> - base traits for the expanded “second half” of a trait with methods.</li>
+</ul>
+<h2 id="example"><a class="doc-anchor" href="#example">§</a>Example</h2><div class="example-wrap"><pre class="language-ignored"><code># use cubecl_macros::cube;
+#[cube]
+fn my_addition(a: u32, b: u32) -&gt; u32 {
+    a + b
+}</code></pre></div><h2 id="harness-example"><a class="doc-anchor" href="#harness-example">§</a>Harness example</h2><div class="example-wrap"><pre class="language-ignored"><code>#[cube(harness)]
+fn add&lt;F: Float&gt;(x: F, y: F) -&gt; F {
+    x + y
+}
+
+#[test]
+fn adds() {
+    assert_eq!(add::harness::&lt;CpuRuntime, f32&gt;(1.0, 2.0), 3.0);
+}</code></pre></div></div></details></section></div></main></body></html>

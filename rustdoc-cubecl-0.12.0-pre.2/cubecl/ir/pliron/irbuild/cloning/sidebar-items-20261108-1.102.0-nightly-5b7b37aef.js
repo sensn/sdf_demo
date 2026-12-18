@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["CloneErr"],"fn":["clone_blocks_into","clone_blocks_into_context","clone_operation","clone_operation_into_context","clone_region_into","clone_region_into_context"],"struct":["IrMapping"]};

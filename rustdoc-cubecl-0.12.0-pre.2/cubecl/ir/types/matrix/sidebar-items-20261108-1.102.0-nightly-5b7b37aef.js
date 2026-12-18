@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["LdMatrixForm","MatrixIdent","MatrixLayout","MatrixMoveTransposition","MatrixScope","StMatrixForm"],"struct":["MatrixShape","MatrixType"]};

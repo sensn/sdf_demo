@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["CallError","DeviceHandle","ProcessCpus","ServiceCreationError","SpawnedCall"],"trait":["CallResultExt"]};

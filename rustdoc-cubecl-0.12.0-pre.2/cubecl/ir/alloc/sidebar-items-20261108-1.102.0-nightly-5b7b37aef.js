@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"macro":[["format",1],["vec",1]],"mod":["alloc","borrow","boxed","byte_str","collections","ffi","fmt","intrinsics","io","rc","slice","str","string","sync","task"]};

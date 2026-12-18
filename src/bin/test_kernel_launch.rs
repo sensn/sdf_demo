@@ -45,6 +45,9 @@ async fn main() {
         .await
         .expect("Device-Anfrage fehlgeschlagen");
 
+    // 🟢 Adapter/Device im OnceLock registrieren (SdfPipeline::new liest sie von dort).
+    gpu_iced::set_wgpu_adapter(instance, adapter);
+
     // Pipeline ohne Surface initialisieren — kompiliert den Kernel.
     let width = 64u32;
     let height = 64u32;

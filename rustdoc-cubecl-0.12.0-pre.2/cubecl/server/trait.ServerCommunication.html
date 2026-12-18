@@ -1,0 +1,233 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Defines functions for optimized data transfer between servers, supporting custom communication mechanisms such as peer-to-peer communication or specialized implementations."><title>ServerCommunication in cubecl::server - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="/-/rustdoc.static/${f}">`).join(""))</script><link rel="stylesheet" href="/-/rustdoc.static/normalize-9960930a.css"><link rel="stylesheet" href="/-/rustdoc.static/rustdoc-1f5a765c.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="/-/rustdoc.static/" data-current-crate="cubecl" data-themes="" data-resource-suffix="-20261108-1.102.0-nightly-5b7b37aef" data-rustdoc-version="1.102.0-nightly (5b7b37aef 2026-11-08)" data-channel="nightly" data-search-js="search-69faa2c4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="/-/rustdoc.static/storage-41dd4d93.js"></script><script defer src="sidebar-items-20261108-1.102.0-nightly-5b7b37aef.js"></script><script defer src="/-/rustdoc.static/main-b2682d9c.js"></script><noscript><link rel="stylesheet" href="/-/rustdoc.static/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="/-/rustdoc.static/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="/-/rustdoc.static/favicon-044be391.svg"></head><body class="rustdoc trait"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">ServerCommunication</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../cubecl/index.html">cubecl</a><span class="version">0.12.0-pre.2</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Server<wbr>Communication</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#inside-the-tainted-buffer-rules" title="Inside the tainted-buffer rules">Inside the tainted-buffer rules</a></li></ul><h3><a href="#provided-methods">Provided Methods</a></h3><ul class="block"><li><a href="#method.all_gather" title="all_gather">all_gather</a></li><li><a href="#method.all_reduce" title="all_reduce">all_reduce</a></li><li><a href="#method.all_to_all" title="all_to_all">all_to_all</a></li><li><a href="#method.broadcast" title="broadcast">broadcast</a></li><li><a href="#method.can_access_peer" title="can_access_peer">can_access_peer</a></li><li><a href="#method.comm_init" title="comm_init">comm_init</a></li><li><a href="#method.peer_address" title="peer_address">peer_address</a></li><li><a href="#method.peer_wrote" title="peer_wrote">peer_wrote</a></li><li><a href="#method.recv" title="recv">recv</a></li><li><a href="#method.reduce_scatter" title="reduce_scatter">reduce_scatter</a></li><li><a href="#method.send" title="send">send</a></li><li><a href="#method.sync_collective" title="sync_collective">sync_collective</a></li></ul><h3><a href="#dyn-compatibility">Dyn Compatibility</a></h3><h3><a href="#implementors">Implementors</a></h3></section><div id="rustdoc-modnav"><h2><a href="index.html">In cubecl::<wbr>server</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">cubecl</a>::<wbr><a href="index.html">server</a></div><h1>Trait <span class="trait">Server<wbr>Communication</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1024">Source</a> </span></div><pre class="rust item-decl"><code>pub trait ServerCommunication {
+    // Provided methods
+    fn <a href="#method.sync_collective" class="fn">sync_collective</a>(
+        &amp;mut self,
+        stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.comm_init" class="fn">comm_init</a>(
+        &amp;mut self,
+        device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.all_reduce" class="fn">all_reduce</a>(
+        &amp;mut self,
+        src: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        reduction: <a class="struct" href="struct.Reduction.html" title="struct cubecl::server::Reduction">Reduction</a>,
+        stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+        device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+        wait: <a class="enum" href="enum.ComputeWait.html" title="enum cubecl::server::ComputeWait">ComputeWait</a>,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.all_gather" class="fn">all_gather</a>(
+        &amp;mut self,
+        src: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+        device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.reduce_scatter" class="fn">reduce_scatter</a>(
+        &amp;mut self,
+        src: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        reduction: <a class="struct" href="struct.Reduction.html" title="struct cubecl::server::Reduction">Reduction</a>,
+        stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+        device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.broadcast" class="fn">broadcast</a>(
+        &amp;mut self,
+        src: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>&gt;,
+        dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+        root: <a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>,
+        device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.all_to_all" class="fn">all_to_all</a>(
+        &amp;mut self,
+        src: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+        stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+        device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.send" class="fn">send</a>(
+        &amp;mut self,
+        desc: <a class="struct" href="struct.CopyDescriptor.html" title="struct cubecl::server::CopyDescriptor">CopyDescriptor</a>,
+        stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+        device_id_dst: <a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.recv" class="fn">recv</a>(
+        &amp;mut self,
+        handle: <a class="struct" href="struct.Handle.html" title="struct cubecl::server::Handle">Handle</a>,
+        stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+        device_id_src: <a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.can_access_peer" class="fn">can_access_peer</a>(&amp;mut self, peer: <a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>) -&gt; <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a> { ... }
+<span class="item-spacer"></span>    fn <a href="#method.peer_address" class="fn">peer_address</a>(
+        &amp;mut self,
+        binding: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.peer_wrote" class="fn">peer_wrote</a>(
+        &amp;mut self,
+        written: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>&gt;,
+        error: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;,
+    ) { ... }
+}</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Defines functions for optimized data transfer between servers, supporting custom communication
+mechanisms such as peer-to-peer communication or specialized implementations.</p>
+<h2 id="inside-the-tainted-buffer-rules"><a class="doc-anchor" href="#inside-the-tainted-buffer-rules">§</a>Inside the tainted-buffer rules</h2>
+<p>A collective reads a source buffer and produces a destination one, and owes
+the same two answers the rest of the server gives: ask whether the source
+carries a failure on the way in (as <a href="trait.Server.html#tymethod.read" title="method cubecl::server::Server::read"><code>read</code></a> does
+through
+<code>FailureStore::ensure_written</code> in <code>cubecl-server</code>),
+and taint the destination on the way out when the operation fails (as a
+failed <a href="trait.Server.html#tymethod.launch" title="method cubecl::server::Server::launch"><code>launch</code></a> does). Skipping either lets a
+collective reduce stale bytes across every device in the group, or leave a
+destination that reads back clean when nothing wrote it. A part that fails leaves the
+group’s other members waiting in it, so the device then refuses every later collective over
+that group rather than pair it with theirs.</p>
+<p>The default methods are for a runtime with no transport between its devices:
+each returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a> before touching any buffer, so
+there is no destination to taint.</p>
+</div></details><h2 id="provided-methods" class="section-header">Provided Methods<a href="#provided-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="method.sync_collective" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1039">Source</a><h4 class="code-header">fn <a href="#method.sync_collective" class="fn">sync_collective</a>(&amp;mut self, stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Ensure that all queued collective operations have been executed.</p>
+<h5 id="arguments"><a class="doc-anchor" href="#arguments">§</a>Arguments</h5>
+<ul>
+<li><code>stream_id</code> - The <a href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId"><code>StreamId</code></a> of the stream waiting for the sync.</li>
+</ul>
+<h5 id="returns"><a class="doc-anchor" href="#returns">§</a>Returns</h5>
+<p>Returns a <code>Result</code> containing an <code>ServerError</code> if the operation fails.</p>
+<h5 id="errors"><a class="doc-anchor" href="#errors">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.comm_init" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1057">Source</a><h4 class="code-header">fn <a href="#method.comm_init" class="fn">comm_init</a>(&amp;mut self, device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Initialize the communication between the devices in <code>device_ids</code>.</p>
+<h5 id="arguments-1"><a class="doc-anchor" href="#arguments-1">§</a>Arguments</h5>
+<ul>
+<li><code>device_ids</code> - The IDs of the devices that need communication.</li>
+</ul>
+<h5 id="returns-1"><a class="doc-anchor" href="#returns-1">§</a>Returns</h5>
+<p>Returns a <code>Result</code> containing an <code>ServerError</code> if the operation fails.</p>
+<h5 id="errors-1"><a class="doc-anchor" href="#errors-1">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.all_reduce" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1081-1089">Source</a><h4 class="code-header">fn <a href="#method.all_reduce" class="fn">all_reduce</a>(
+    &amp;mut self,
+    src: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    reduction: <a class="struct" href="struct.Reduction.html" title="struct cubecl::server::Reduction">Reduction</a>,
+    stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+    device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+    wait: <a class="enum" href="enum.ComputeWait.html" title="enum cubecl::server::ComputeWait">ComputeWait</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Performs an <code>all_reduce</code> operation on the input data and writes it to the output buffer.
+see <a href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html#allreduce">https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html#allreduce</a></p>
+<h5 id="arguments-2"><a class="doc-anchor" href="#arguments-2">§</a>Arguments</h5>
+<ul>
+<li><code>src</code> - The data to be reduced.</li>
+<li><code>dst</code> - Where to write the result.</li>
+<li><code>reduction</code> - The elements’ type and how they combine.</li>
+<li><code>stream_id</code> - The data’s stream id.</li>
+<li><code>device_ids</code> - The list of device ids from which to <code>all_reduce</code>.</li>
+<li><code>wait</code> - When the compute stream waits for it.</li>
+</ul>
+<h5 id="returns-2"><a class="doc-anchor" href="#returns-2">§</a>Returns</h5>
+<p>Returns a <code>Result</code> containing an <code>ServerError</code> if the operation fails.</p>
+<h5 id="errors-2"><a class="doc-anchor" href="#errors-2">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.all_gather" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1100-1106">Source</a><h4 class="code-header">fn <a href="#method.all_gather" class="fn">all_gather</a>(
+    &amp;mut self,
+    src: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+    device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Writes every rank’s <code>src</code>, concatenated in rank order, to <code>dst</code>, which holds one <code>src</code> per
+rank of <code>device_ids</code>.</p>
+<h5 id="errors-3"><a class="doc-anchor" href="#errors-3">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.reduce_scatter" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1117-1124">Source</a><h4 class="code-header">fn <a href="#method.reduce_scatter" class="fn">reduce_scatter</a>(
+    &amp;mut self,
+    src: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    reduction: <a class="struct" href="struct.Reduction.html" title="struct cubecl::server::Reduction">Reduction</a>,
+    stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+    device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Reduces every rank’s <code>src</code> and writes this rank’s chunk of the result to <code>dst</code>, <code>src</code>
+holding one <code>dst</code> per rank of <code>device_ids</code>.</p>
+<h5 id="errors-4"><a class="doc-anchor" href="#errors-4">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.broadcast" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1134-1141">Source</a><h4 class="code-header">fn <a href="#method.broadcast" class="fn">broadcast</a>(
+    &amp;mut self,
+    src: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>&gt;,
+    dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+    root: <a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>,
+    device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Writes <code>root</code>’s <code>src</code> to <code>dst</code> on every rank of <code>device_ids</code>. Only <code>root</code> has a <code>src</code>.</p>
+<h5 id="errors-5"><a class="doc-anchor" href="#errors-5">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.all_to_all" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1152-1158">Source</a><h4 class="code-header">fn <a href="#method.all_to_all" class="fn">all_to_all</a>(
+    &amp;mut self,
+    src: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    dst: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>,
+    stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+    device_ids: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>&gt;,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Sends chunk <code>r</code> of <code>src</code> to rank <code>r</code> and writes the chunk received from rank <code>r</code> to chunk
+<code>r</code> of <code>dst</code>, both holding one chunk per rank of <code>device_ids</code>.</p>
+<h5 id="errors-6"><a class="doc-anchor" href="#errors-6">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.send" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1188-1193">Source</a><h4 class="code-header">fn <a href="#method.send" class="fn">send</a>(
+    &amp;mut self,
+    desc: <a class="struct" href="struct.CopyDescriptor.html" title="struct cubecl::server::CopyDescriptor">CopyDescriptor</a>,
+    stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+    device_id_dst: <a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Sends data from this server to a destination server.</p>
+<h5 id="arguments-3"><a class="doc-anchor" href="#arguments-3">§</a>Arguments</h5>
+<ul>
+<li><code>desc</code> - A descriptor specifying the data to be sent, including shape, strides, and binding.</li>
+<li><code>stream_id</code> - The stream ID associated with the server’s operation.</li>
+<li><code>device_id_dst</code> - ID of the device receiving the data.</li>
+</ul>
+<h5 id="returns-3"><a class="doc-anchor" href="#returns-3">§</a>Returns</h5>
+<p>Returns a <code>Result</code> containing an <code>ServerError</code> if the operation fails.</p>
+<h5 id="known-limitation"><a class="doc-anchor" href="#known-limitation">§</a>Known limitation</h5>
+<p>Send and recv are posted fire-and-forget on two devices and block for
+each other, so a send that refuses — a source whose writer failed,
+above all — leaves the peer’s already-posted recv waiting on its
+communication stream with no way to recall it from here. The refusal
+is still right: completing the send would launder stale bytes onto a
+handle that carries no claim on the other device. Cross-device
+failure propagation needs a design pass of its own.</p>
+<h5 id="errors-7"><a class="doc-anchor" href="#errors-7">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.recv" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1213-1218">Source</a><h4 class="code-header">fn <a href="#method.recv" class="fn">recv</a>(
+    &amp;mut self,
+    handle: <a class="struct" href="struct.Handle.html" title="struct cubecl::server::Handle">Handle</a>,
+    stream_id: <a class="struct" href="https://docs.rs/cubecl-environment/0.12.0-pre.2/x86_64-unknown-linux-gnu/cubecl_environment/stream/id/struct.StreamId.html" title="struct cubecl_environment::stream::id::StreamId">StreamId</a>,
+    device_id_src: <a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>Receive data from another server.</p>
+<h5 id="arguments-4"><a class="doc-anchor" href="#arguments-4">§</a>Arguments</h5>
+<ul>
+<li><code>handle</code> - The handle in which the received data is written.</li>
+<li><code>stream_id</code> - The stream ID associated with the server’s operation.</li>
+<li><code>device_id_src</code> - ID of the device sending the data.</li>
+</ul>
+<h5 id="returns-4"><a class="doc-anchor" href="#returns-4">§</a>Returns</h5>
+<p>Returns a <code>Result</code> containing an <code>ServerError</code> if the operation fails.</p>
+<h5 id="errors-8"><a class="doc-anchor" href="#errors-8">§</a>Errors</h5>
+<p>The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.can_access_peer" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1227">Source</a><h4 class="code-header">fn <a href="#method.can_access_peer" class="fn">can_access_peer</a>(&amp;mut self, peer: <a class="struct" href="../device/struct.DeviceId.html" title="struct cubecl::device::DeviceId">DeviceId</a>) -&gt; <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a></h4></section></summary><div class="docblock"><p>Whether kernels on this device can bind memory of <code>peer</code>, another
+device of the same runtime.</p>
+<p>The default answers <code>false</code>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.peer_address" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1243">Source</a><h4 class="code-header">fn <a href="#method.peer_address" class="fn">peer_address</a>(&amp;mut self, binding: <a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>, <a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;</h4></section></summary><div class="docblock"><p>The device address of the first byte of the allocation <code>binding</code>
+names, for kernels on other devices to bind.</p>
+<p>The caller keeps the allocation bound for as long as it hands the
+address out, which keeps it in place.</p>
+<h5 id="errors-9"><a class="doc-anchor" href="#errors-9">§</a>Errors</h5>
+<p>The failure the buffer carries, so a peer never reads bytes a failed
+launch left unwritten, and a binding that names no live allocation.
+The default returns <a href="enum.ServerError.html#variant.NoDeviceTransport" title="variant cubecl::server::ServerError::NoDeviceTransport"><code>ServerError::NoDeviceTransport</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.peer_wrote" class="method"><a class="src rightside" href="https://docs.rs/cubecl-runtime/0.12.0-pre.2/x86_64-unknown-linux-gnu/src/cubecl_runtime/server/base.rs.html#1256">Source</a><h4 class="code-header">fn <a href="#method.peer_wrote" class="fn">peer_wrote</a>(
+    &amp;mut self,
+    written: <a class="struct" href="../ir/prelude/struct.Vec.html" title="struct cubecl::ir::prelude::Vec">Vec</a>&lt;<a class="struct" href="struct.BufferBinding.html" title="struct cubecl::server::BufferBinding">BufferBinding</a>&gt;,
+    error: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.ServerError.html" title="enum cubecl::server::ServerError">ServerError</a>&gt;,
+)</h4></section></summary><div class="docblock"><p>A kernel on another device finished enqueuing the writes it makes to
+<code>written</code>, buffers of this device: the failure that stopped it, or
+<code>None</code> when it was enqueued.</p>
+<p>A failure taints them as a failed launch here would, so a read fails
+on the cause, and an enqueued write releases a failure they carried.
+The default does nothing: a runtime without peer access never shares
+a buffer.</p>
+</div></details></div><h2 id="dyn-compatibility" class="section-header">Dyn Compatibility<a href="#dyn-compatibility" class="anchor">§</a></h2><div class="dyn-compatibility-info"><p>This trait <b>is</b> <a href="https://doc.rust-lang.org/nightly/reference/items/traits.html#dyn-compatibility">dyn compatible</a>.</p><p><i>In older versions of Rust, dyn compatibility was called "object safety".</i></p></div><h2 id="implementors" class="section-header">Implementors<a href="#implementors" class="anchor">§</a></h2><div id="implementors-list"></div><script src="../../trait.impl/cubecl_runtime/server/base/trait.ServerCommunication.js" async></script></section></div></main></body></html>

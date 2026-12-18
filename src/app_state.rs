@@ -405,15 +405,61 @@ pub fn materials_data(&self) -> Vec<GpuFloat> {
 }
 
 /// 🟢 OPTIMIZATION 1: Rotationen separat packen (Stride 3 → Flat-F32-Buffer).
+///
+/// 🟢 OPTIMIZATION A (FPS): Statt 3 Euler-Winkeln pro Slot werden die **9 floats
+/// der inversen 3×3-Rotationsmatrix** (Row-major, R⁻¹ = Rz⁻¹·Ry⁻¹·Rx⁻¹) auf der
+/// CPU vorberechnet. Der Kernel ersetzt damit 6 sin/cos pro Slot × pro
+/// SDF-Auswertung durch 9 FMA-Multiplies (siehe OPTIMIZATION_STRATEGY.md).
+/// Layout: [m00 m01 m02 | m10 m11 m12 | m20 m21 m22] pro Slot (Stride 9).
 pub fn rotations_data(&self) -> Vec<GpuFloat> {
     const MAX_SLOTS: usize = 100;
-    let mut packed = vec![to_gpu(0.0_f32); MAX_SLOTS * 3];
+    const ROT_STRIDE: usize = 9;
+    let mut packed = vec![to_gpu(0.0_f32); MAX_SLOTS * ROT_STRIDE];
+    // Identität als Default (Slot inaktiv → ungenutzt, aber sicher).
+    for slot in 0..MAX_SLOTS {
+        let base = slot * ROT_STRIDE;
+        packed[base]     = to_gpu(1.0_f32);
+        packed[base + 4] = to_gpu(1.0_f32);
+        packed[base + 8] = to_gpu(1.0_f32);
+    }
     for i in 0..self.slot_types.len() {
         if i >= MAX_SLOTS { break; }
-        let base = i * 3;
-        packed[base]     = to_gpu(*self.slot_rot_x.get(i).unwrap_or(&0.0_f32));
-        packed[base + 1] = to_gpu(*self.slot_rot_y.get(i).unwrap_or(&0.0_f32));
-        packed[base + 2] = to_gpu(*self.slot_rot_z.get(i).unwrap_or(&0.0_f32));
+        let base = i * ROT_STRIDE;
+        let rx = *self.slot_rot_x.get(i).unwrap_or(&0.0_f32);
+        let ry = *self.slot_rot_y.get(i).unwrap_or(&0.0_f32);
+        let rz = *self.slot_rot_z.get(i).unwrap_or(&0.0_f32);
+
+        // Euler-Winkel (identische Konvention wie der alte Kernel-Code:
+        // inverse Rotation Z → Y → X rückwärts).
+        let (cx, sx) = (rx.cos(), rx.sin());
+        let (cy, sy) = (ry.cos(), ry.sin());
+        let (cz, sz) = (rz.cos(), rz.sin());
+
+        // Kernel-Mathe (vor Optimierung A), Schritt für Schritt:
+        //   Z:  rx1 =  x*cz + y*sz ;  ry1 = -x*sz + y*cz
+        //   Y:  rx2 = rx1*cy - z*sy ;  rz2 = rx1*sy + z*cy
+        //   X:  ry3 = ry1*cx + rz2*sx ;  rz3 = -ry1*sx + rz2*cx
+        // Kombinierte Matrix M = X·Y·Z (v' = M·v liefert exakt (rx2, ry3, rz3)),
+        // verifiziert gegen 90°-Einzelachsenrotationen (siehe OPTIMIZATION_STRATEGY.md):
+        let m00 = cz * cy;
+        let m01 = sz * cy;
+        let m02 = -sy;
+        let m10 = cz * sy * sx - sz * cx;
+        let m11 = cz * cx + sz * sy * sx;
+        let m12 = cy * sx;
+        let m20 = sz * sx + cz * sy * cx;
+        let m21 = sz * sy * cx - cz * sx;
+        let m22 = cy * cx;
+
+        packed[base]     = to_gpu(m00);
+        packed[base + 1] = to_gpu(m01);
+        packed[base + 2] = to_gpu(m02);
+        packed[base + 3] = to_gpu(m10);
+        packed[base + 4] = to_gpu(m11);
+        packed[base + 5] = to_gpu(m12);
+        packed[base + 6] = to_gpu(m20);
+        packed[base + 7] = to_gpu(m21);
+        packed[base + 8] = to_gpu(m22);
     }
     packed
 }

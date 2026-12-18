@@ -89,9 +89,12 @@ impl shader::Primitive for SdfPrimitive {
         _bounds: &Rectangle,
         viewport: &Viewport,
     ) {
+        // Render scale: 0.65 = ~58% fewer pixels (~2.4x FPS); 0.50 = 4x FPS; 1.0 = native
+        const RENDER_SCALE: f32 = 0.25;
+       // const RENDER_SCALE: f32 = 1.0;
         let physical = viewport.physical_size();
-        let width = physical.width.max(1);
-        let height = physical.height.max(1);
+        let width = ((physical.width as f32 * RENDER_SCALE) as u32).max(1);
+        let height = ((physical.height as f32 * RENDER_SCALE) as u32).max(1);
 
         if pipeline.resolution.width != width || pipeline.resolution.height != height {
             pipeline.resize(width, height);
