@@ -21,10 +21,10 @@ use cubecl::num_traits::NumCast;
 
 static WGPU_ADAPTER: OnceLock<(wgpu::Instance, wgpu::Adapter)> = OnceLock::new();
 
-
+const VEC_N: u32 = 2;
 /// GPU float type — centralized precision control (see gpu.rs).
 pub type GpuFloat = half::f16;
-
+//pub type GpuFloat = f32;
 
 #[inline]
 pub fn to_gpu<T: NumCast>(val: T) -> GpuFloat {
@@ -52,8 +52,8 @@ pub const MATERIALS_BYTES: usize = MATERIALS_COUNT * 4;
 pub const ROTATIONS_BYTES: usize = ROTATIONS_COUNT * 4;
 pub const SDF_OBJECTS_BYTES: usize = SDF_OBJECTS_FLOATS * 4;
 
-const CUBE_DIM_X: u32 = 16;
-const CUBE_DIM_Y: u32 = 4;
+const CUBE_DIM_X: u32 = 8;
+const CUBE_DIM_Y: u32 = 8;
 
 /// Resolution uniform for the screen shader.
 #[repr(C)]
@@ -164,9 +164,11 @@ impl SdfPipeline {
 
     /// Kompiliert den CubeCL-Kernel (WGSL-Codegen) und startet den Compute-Pass.
     pub fn launch_kernel(&mut self, dw: u32, dh: u32, s: &ApplicationState, time: GpuFloat) {
+        const VEC_N: u32 = 2; // 2 horizontal pixels packed per thread (v_pk_*_f16 on Vega 8)
+
         let total_pixels = (dw * dh) as usize;
         let cube_count = cubecl::CubeCount::Static(
-            dw.div_ceil(CUBE_DIM_X),
+            dw.div_ceil(CUBE_DIM_X * VEC_N),
             dh.div_ceil(CUBE_DIM_Y),
             1,
         );
@@ -176,7 +178,8 @@ impl SdfPipeline {
             TensorArg::from_raw_parts(
                 self.output_handle.clone(),
                 (&[1usize]).into(),
-                (&[total_pixels]).into(),
+                //(&[total_pixels]).into(),
+                (&[total_pixels * 3]).into(), // Note: total_pixels * 3 elements (R, G, B)
             )
         };
 
@@ -212,10 +215,12 @@ impl SdfPipeline {
             )
         };
 
-        raymarch_sdf_kernel::launch::<GpuFloat>(
+raymarch_sdf_kernel::launch::<GpuFloat>(
+
             &self.client,
             cube_count,
             cube_dim,
+            4usize, // <-- N: Size is passed here as a usize argument!
             output_arg,
             slots_arg,
             materials_arg,

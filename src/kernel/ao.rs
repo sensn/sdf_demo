@@ -1,12 +1,11 @@
-//! `kernel/ao.rs` — Ambient Occlusion: calculate_ao.
-//! (Auto-extrahiert aus kernel.rs — Funktionalität unverändert.)
+//! `kernel/ao.rs` — Ambient Occlusion: calculate_ao (optimized).
 #![allow(warnings)]
 
 use cubecl::frontend::CubeType;
 use cubecl::prelude::*;
 
-use super::scene::scene_sdf;
-use super::statue_grid::scene_map_with_material;
+use super::scene::scene_sdf_dist;
+use super::statue_grid::{objects_min_bound_distance, scene_map_with_material};
 use super::types::{ArchParams, FoldParams, Vec3};
 
 #[cube]
@@ -16,12 +15,11 @@ pub fn calculate_ao<F: Float>(
     time: F,
     blend_factor: F,
     active_slots: u32,
-    slots: &Tensor<F>,           // 🟢 OPTIMIZATION 1: Flat f32 buffer for SlotData (100 * 8 = 800 f32)
-    materials: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for MaterialData (100 * 4 = 400 f32)
-    rotations: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for RotationData (100 * 3 = 300 f32)
+    slots: &Tensor<F>,
+    materials: &Tensor<F>,
+    rotations: &Tensor<F>,
     arch: ArchParams<F>,
     fold: FoldParams<F>,
-    // 🟢 SDF-OBJEKT-TENSOR: Grid-Slots tragen ebenfalls zur Okklusion bei.
     objects: &Tensor<F>,
     bound_offset: F,
     ao_iterations: u32,
@@ -29,39 +27,34 @@ pub fn calculate_ao<F: Float>(
     let mut occ = F::new(0.0);
     let mut sca = F::new(1.0);
 
-    // 🟢 OPTIMIERUNG 2: Schleife komplett entrollen
-    // Schaltet jeglichen Branch-Overhead für die AO-Berechnung aus
-    // 🟢 PARAM-GUI: Iterationszahl datengetrieben (1..10, default 5).
-    let ao_iter_f = F::cast_from(ao_iterations).max(F::new(1.0));
-    let mut i = F::new(0.0);
+    let mut i = u32::new(0);
     loop {
-        if i >= ao_iter_f {
+        if i >= ao_iterations {
             break;
         }
-        i += F::new(1.0);
+        i += u32::new(1);
 
-        let current_p = p.clone();
-        let current_normal = normal.clone();
+        let hr = F::cast_from(i) * F::new(0.15);
+        let ao_pos = p.clone().add(normal.clone().scale(hr));
 
-        // i als f32/F berechnen (1-basiert wie das alte `for i in 1..5`)
-        let hr = (i + F::new(1.0)) * F::new(0.15);
-        let ao_pos = current_p.add(current_normal.scale(hr));
-
-        // 💡 KORREKTUR: `slots/materials/rotations` statt der alten Slices weiterreichen
-        let sdf_res = scene_sdf::<F>(
+        // Distance-only SDF (skips all 8 PBR channel reads & weighted blending!)
+        let mut dd = scene_sdf_dist::<F>(
             ao_pos.clone(), time, blend_factor, active_slots,
-            slots, materials, rotations,
-            arch.clone(), fold.clone()
+            slots, rotations,
+            arch.clone(), fold.clone(),
         );
-        let mut dd = sdf_res.d;
         
-        // 🟢 SDF-OBJEKT-TENSOR: Grid-Slots tragen zur Okklusion bei
-        // (kein Sphere-Bound).
-        let plan_res = scene_map_with_material::<F>(
-            ao_pos, objects, bound_offset, false,
+        // Only sample the 3D voxel grid if ao_pos is inside a bounding sphere
+        let grid_bound_d = objects_min_bound_distance::<F>(
+            ao_pos.clone(), objects, bound_offset,
         );
-        if plan_res.d < dd {
-            dd = plan_res.d;
+        if grid_bound_d < dd {
+            let plan_res = scene_map_with_material::<F>(
+                ao_pos, objects, bound_offset, false,
+            );
+            if plan_res.d < dd {
+                dd = plan_res.d;
+            }
         }
 
         occ += (hr - dd) * sca;

@@ -73,21 +73,25 @@ let strategy = if vector_width >= 4 {
 // Disable contraction (AllowContraction) to prevent surface acne/overshoot artifacts
 // while keeping other fast math optimizations.
 #[cube(launch, fast_math = FastMath::all().difference(FastMath::AllowContraction.into()))]
-pub fn raymarch_sdf_kernel<F: Float + LaunchArg>( // 💡 KORREKTUR: Bringe das Generic zurück!
+pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
     output: &mut Tensor<F>,
-    slots: &Tensor<F>,           // 🟢 OPTIMIZATION 1: Flat f32 buffer for SlotData (100 * 8 = 800 f32)
-    materials: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for MaterialData (100 * 4 = 400 f32)
-    rotations: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for RotationData (100 * 3 = 300 f32)
+    slots: &Tensor<F>,           // 🟢 OPTIMIZATION 1: Flat buffer for SlotData (100 * 8 = 800)
+    materials: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat buffer for MaterialData (100 * 4 = 400)
+    rotations: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat buffer for RotationData (100 * 3 = 300)
     objects: &Tensor<F>,         // SDF-Objekt-Tensor [header*N|grid*N]
     camera: CameraSettings<F>,
     env: EnvSettings<F>,
     arch: ArchParams<F>,
     fold: FoldParams<F>,
     render: RenderSettings<F>,
-
 ) {
-    let x = ABSOLUTE_POS_X;
+    // Each GPU thread computes `N` horizontally adjacent pixels:
+    // pixel_x = base_x + 0 .. base_x + (N - 1)
+   // let base_x = ABSOLUTE_POS_X * u32::cast_from(N::VALUE);
+    let base_x = ABSOLUTE_POS_X * u32::cast_from(N::value());
+
     let y = ABSOLUTE_POS_Y;
+
 
     let w_val = render.width;
     let h_val = render.height;
@@ -101,7 +105,9 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg>( // 💡 KORREKTUR: Bringe das 
     // per-Slot-Headern im Objekt-Tensor (statue_center/sdf_grid_size/
     // statue_metallic aus RenderSettings entfallen).
 
-  if x < w_val && y < h_val {
+ // if x < w_val && y < h_val {
+ if base_x < w_val && y < h_val {
+
         // =========================================================================
         // 🟢 PARAMETER-STRUCTS: Umwelt direkt aus EnvSettings (params2/params4)
         // =========================================================================
@@ -140,29 +146,35 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg>( // 💡 KORREKTUR: Bringe das 
         let fog_max_depth = env.max_optical_depth;
         let fog_sample_offset = env.fog_sample_offset;
 
-        let w_f = F::cast_from(w_val);
+              let w_f = F::cast_from(w_val);
         let h_f = F::cast_from(h_val);
+        let uv_y = ((h_f * F::new(0.5)) - F::cast_from(y)) / h_f;
 
-        let uv_x = (F::cast_from(x) - (w_f / F::new(2.0))) / h_f;
-        let uv_y = ((h_f / F::new(2.0)) - F::cast_from(y)) / h_f;
-
-        let ro = Vec3::<F>::new(camera.position.x, camera.position.y, camera.position.z);
-        let rd = Vec3::<F>::new(uv_x, uv_y, F::new(1.2));
-        
         let cos_y = camera.yaw.cos();
         let sin_y = camera.yaw.sin();
         let cos_p = camera.pitch.cos();
         let sin_p = camera.pitch.sin();
 
-        let rd_y1 = rd.y * cos_p - rd.z * sin_p;
-        let rd_z1 = rd.y * sin_p + rd.z * cos_p;
+        let rd_y1 = uv_y * cos_p - F::new(1.2) * sin_p;
+        let rd_z1 = uv_y * sin_p + F::new(1.2) * cos_p;
 
-        let final_rd = Vec3::<F>::new(
-            rd.x * cos_y + rd_z1 * sin_y,
-            rd_y1,
-            -rd.x * sin_y + rd_z1 * cos_y,
-        )
-        .normalize();
+        let ro = Vec3::<F>::new(camera.position.x, camera.position.y, camera.position.z);
+        let y_idx = usize::cast_from(y);
+        let w_idx = usize::cast_from(w_val);
+
+        #[unroll]
+        for lane in 0..N::value() {
+            let px = base_x + u32::cast_from(lane);
+            if px < w_val {
+                let uv_x = (F::cast_from(px) - (w_f * F::new(0.5))) / h_f;
+                let final_rd = Vec3::<F>::new(
+                    uv_x * cos_y + rd_z1 * sin_y,
+                    rd_y1,
+                    -uv_x * sin_y + rd_z1 * cos_y,
+                )
+                .normalize();
+
+                // --- YOUR EXISTING LINES 173..488 STAY RIGHT HERE UNCHANGED ---
 
         let mut t = F::new(0.1);
         let mut hit_dist = F::new(100.0);
@@ -476,23 +488,18 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg>( // 💡 KORREKTUR: Bringe das 
         final_color_y = final_color_y * fog_transmittance + fog_g * fog_absorption;
         final_color_z = final_color_z * fog_transmittance + fog_b * fog_absorption;
 
-        // 🟢 ACES-TONE-MAPPING
-        final_color_x = aces_tonemap::<F>(final_color_x);
-        final_color_y = aces_tonemap::<F>(final_color_y);
-        final_color_z = aces_tonemap::<F>(final_color_z);
+                         // 🟢 ACES-TONE-MAPPING
+                final_color_x = aces_tonemap::<F>(final_color_x);
+                final_color_y = aces_tonemap::<F>(final_color_y);
+                final_color_z = aces_tonemap::<F>(final_color_z);
 
-        // 🟢 LINEARE ZUWEISUNG IM GENERISCHEN VRAM-PUFFER
-        // 1. Hole die Thread-Koordinaten direkt als usize
-        let x_idx = usize::cast_from(x);
-        let y_idx = usize::cast_from(y);
-        let w_idx = usize::cast_from(w_val);
+                // 🟢 LINEARE ZUWEISUNG IM GENERISCHEN VRAM-PUFFER
+                let pixel_index = (y_idx * w_idx + usize::cast_from(px)) * usize::new(3);
+                output[pixel_index] = final_color_x;
+                output[pixel_index + usize::new(1)] = final_color_y;
+                output[pixel_index + usize::new(2)] = final_color_z;
+            }
+        }
+    } // closes `if base_x < w_val && y < h_val`
+} // closes `raymarch_sdf_kernel`
 
-        // 2. Berechne den Index direkt in einem Rutsch als usize
-        let pixel_index = (y_idx * w_idx + x_idx) * usize::new(3);
-
-        // 3. Direktes Schreiben ohne Typprobleme
-        output[pixel_index] = final_color_x;
-        output[pixel_index + usize::new(1)] = final_color_y;
-        output[pixel_index + usize::new(2)] = final_color_z;
-    }
-}

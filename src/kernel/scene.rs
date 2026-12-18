@@ -142,9 +142,11 @@ pub fn scene_sdf<F: Float>(
             }
 
             // Unzerstörbarer, gewichteter Akkumulator für physikalische Eigenschaften
-            let dist_max = d_obj.max(F::new(0.001)); 
-            let w = F::new(1.0) / (dist_max * dist_max); // optimized
-            
+           // let dist_max = d_obj.max(F::new(0.001)); 
+            //let w = F::new(1.0) / (dist_max * dist_max); // optimized
+            let dist_max = d_obj.max(F::new(0.025));  //f16
+let w = F::new(1.0) / (dist_max * dist_max);
+
             sum_r += obj_r * w;
             sum_g += obj_g * w;
             sum_b += obj_b * w;
@@ -295,26 +297,152 @@ pub fn scene_sdf_normal<F: Float>(
     time: F,
     blend_factor: F,
     active_slots: u32,
-    slots: &Tensor<F>,           // 🟢 OPTIMIZATION 1: Flat f32 buffer for SlotData (100 * 8 = 800 f32)
-    materials: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for MaterialData (100 * 4 = 400 f32)
-    rotations: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for RotationData (100 * 3 = 300 f32)
+    slots: &Tensor<F>,
+    materials: &Tensor<F>,
+    rotations: &Tensor<F>,
     arch: ArchParams<F>,
     fold: FoldParams<F>,
 ) -> Vec3<F> {
     let eps = F::new(0.002);
-    let d_res = scene_sdf::<F>(
-        p.clone(), time, blend_factor, active_slots, slots, materials, rotations, arch.clone(), fold.clone()
+    let d = scene_sdf_dist::<F>(
+        p.clone(), time, blend_factor, active_slots, slots, rotations, arch.clone(), fold.clone()
     );
-    let d = d_res.d;
     
     let p_x = Vec3::<F>::new(p.x + eps, p.y, p.z);
     let p_y = Vec3::<F>::new(p.x, p.y + eps, p.z);
     let p_z = Vec3::<F>::new(p.x, p.y, p.z + eps);
     
-    let nx = scene_sdf::<F>(p_x, time, blend_factor, active_slots, slots, materials, rotations, arch.clone(), fold.clone()).d - d;
-    let ny = scene_sdf::<F>(p_y, time, blend_factor, active_slots, slots, materials, rotations, arch.clone(), fold.clone()).d - d;
-    let nz = scene_sdf::<F>(p_z, time, blend_factor, active_slots, slots, materials, rotations, arch, fold).d - d;
+    let nx = scene_sdf_dist::<F>(p_x, time, blend_factor, active_slots, slots, rotations, arch.clone(), fold.clone()) - d;
+    let ny = scene_sdf_dist::<F>(p_y, time, blend_factor, active_slots, slots, rotations, arch.clone(), fold.clone()) - d;
+    let nz = scene_sdf_dist::<F>(p_z, time, blend_factor, active_slots, slots, rotations, arch, fold) - d;
     
-    Vec3::<F>::new(nx, ny, nz).normalize()
+    let len_sq = nx * nx + ny * ny + nz * nz;
+    let mut out_x = F::new(0.0);
+    let mut out_y = F::new(1.0);
+    let mut out_z = F::new(0.0);
+
+    if len_sq > F::new(1e-12) {
+        let n = Vec3::<F>::new(nx, ny, nz).normalize();
+        out_x = n.x;
+        out_y = n.y;
+        out_z = n.z;
+    }
+
+    Vec3::<F>::new(out_x, out_y, out_z)
 }
+
+#[cube]
+pub fn scene_sdf_dist<F: Float>(
+    p: Vec3<F>,
+    time: F,
+    blend_factor: F,
+    active_slots: u32,
+    slots: &Tensor<F>,
+    rotations: &Tensor<F>,
+    arch: ArchParams<F>,
+    fold: FoldParams<F>,
+) -> F {
+    let cell_size = fold.cell_size;
+    let half_cell = fold.half_cell;
+
+    let local_p = Vec3::<F>::new(
+        p.x - cell_size * ((p.x + half_cell) / cell_size).floor(),
+        p.y - cell_size * ((p.y + half_cell) / cell_size).floor(),
+        p.z - cell_size * ((p.z + half_cell) / cell_size).floor(),
+    );
+
+    let mut min_dist = F::new(1000.0);
+    let slots_stride = usize::new(8);
+    let rotations_stride = usize::new(3);
+    let active_slots_us = usize::cast_from(active_slots);
+
+    let mut i = usize::new(0);
+    loop {
+        if i >= usize::new(100) || i >= active_slots_us {
+            break;
+        }
+
+        let slot_base = i * slots_stride;
+        let obj_type = u32::cast_from(slots[slot_base]);
+
+        if obj_type > u32::new(0) {
+            let obj_size: F = slots[slot_base + usize::new(1)];
+            let shifted_p_x: F = p.x - slots[slot_base + usize::new(2)];
+            let shifted_p_y: F = p.y - slots[slot_base + usize::new(3)];
+            let shifted_p_z: F = p.z - slots[slot_base + usize::new(4)];
+
+            let rot_base = i * rotations_stride;
+            let rot_x: F = rotations[rot_base];
+            let rot_y: F = rotations[rot_base + usize::new(1)];
+            let rot_z: F = rotations[rot_base + usize::new(2)];
+
+            let cz: F = rot_z.cos();
+            let sz: F = rot_z.sin();
+            let rx1: F = shifted_p_x * cz + shifted_p_y * sz;
+            let ry1: F = -shifted_p_x * sz + shifted_p_y * cz;
+
+            let cy: F = rot_y.cos();
+            let sy: F = rot_y.sin();
+            let rx2: F = rx1 * cy - shifted_p_z * sy;
+            let rz2: F = rx1 * sy + shifted_p_z * cy;
+
+            let cx: F = rot_x.cos();
+            let sx: F = rot_x.sin();
+            let ry3: F = ry1 * cx + rz2 * sx;
+            let rz3: F = -ry1 * sx + rz2 * cx;
+
+            let p_slot = Vec3::<F>::new(
+                rx2 - cell_size * ((rx2 + half_cell) / cell_size).floor(),
+                ry3 - cell_size * ((ry3 + half_cell) / cell_size).floor(),
+                rz3 - cell_size * ((rz3 + half_cell) / cell_size).floor(),
+            );
+
+            let mut d_obj: F = F::new(1000.0);
+            if obj_type == u32::new(1) {
+                d_obj = evaluate_dynamic_crystal::<F>(p_slot.clone(), time, obj_size);
+            }
+            if obj_type == u32::new(2) {
+                d_obj = evaluate_dynamic_gyroid::<F>(p_slot.clone(), time, obj_size);
+            }
+            if obj_type == u32::new(3) {
+                d_obj = evaluate_dynamic_torus::<F>(p_slot.clone(), time, obj_size);
+            }
+
+            if min_dist > F::new(999.0) {
+                min_dist = d_obj;
+            } else {
+                let h = (blend_factor - (min_dist - d_obj).abs()).max(F::new(0.0)) / blend_factor;
+                min_dist = min_dist.min(d_obj) - h * h * blend_factor * F::new(0.25);
+            }
+        }
+        i += usize::new(1);
+    }
+
+    let pillar_x = (local_p.x.abs() - arch.pillar_dist).abs() - arch.pillar_thick;
+    let pillar_z = (local_p.z.abs() - arch.pillar_dist).abs() - arch.pillar_thick;
+    let corner_pillars = pillar_x.max(pillar_z);
+
+    let room_floor = local_p.y + arch.room_height;
+    let room_ceiling = arch.room_height - local_p.y;
+    let floor_and_ceiling = room_floor.min(room_ceiling) - arch.ceiling_thick;
+
+    let arch_z =
+        (local_p.x * local_p.x + (local_p.y - arch.arch_height) * (local_p.y - arch.arch_height)).sqrt()
+            - arch.arch_radius;
+    let arch_x =
+        (local_p.z * local_p.z + (local_p.y - arch.arch_height) * (local_p.y - arch.arch_height)).sqrt()
+            - arch.arch_radius;
+    let wall_arches = arch_z.min(arch_x);
+
+    let mut arch_d = corner_pillars.min(floor_and_ceiling).max(-wall_arches);
+
+    let pillar_holes = ((local_p.x * arch.decor_freq).sin().abs()
+        + (local_p.y * arch.decor_freq).cos().abs()
+        + (local_p.z * arch.decor_freq).sin().abs())
+        * arch.decor_depth;
+    arch_d = arch_d.max(-(pillar_holes - arch.decor_thick));
+
+    min_dist.min(arch_d)
+}
+
 

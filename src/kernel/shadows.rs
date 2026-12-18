@@ -1,12 +1,11 @@
-//! `kernel/shadows.rs` — Weiche Schatten: calculate_soft_shadow.
-//! (Auto-extrahiert aus kernel.rs — Funktionalität unverändert.)
+//! `kernel/shadows.rs` — Weiche Schatten: calculate_soft_shadow (optimized).
 #![allow(warnings)]
 
 use cubecl::frontend::CubeType;
 use cubecl::prelude::*;
 
-use super::scene::scene_sdf;
-use super::statue_grid::scene_map_with_material;
+use super::scene::scene_sdf_dist;
+use super::statue_grid::{objects_min_bound_distance, scene_map_with_material};
 use super::types::{ArchParams, FoldParams, Vec3};
 
 #[cube]
@@ -16,12 +15,11 @@ pub fn calculate_soft_shadow<F: Float>(
     time: F,
     blend_factor: F,
     active_slots: u32,
-    slots: &Tensor<F>,           // 🟢 OPTIMIZATION 1: Flat f32 buffer for SlotData (100 * 8 = 800 f32)
-    materials: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for MaterialData (100 * 4 = 400 f32)
-    rotations: &Tensor<F>,       // 🟢 OPTIMIZATION 1: Flat f32 buffer for RotationData (100 * 3 = 300 f32)
+    slots: &Tensor<F>,
+    materials: &Tensor<F>,
+    rotations: &Tensor<F>,
     arch: ArchParams<F>,
     fold: FoldParams<F>,
-    // 🟢 SDF-OBJEKT-TENSOR: Grid-Slots werfen ebenfalls Schatten.
     objects: &Tensor<F>,
     bound_offset: F,
     shadow_softness_k: F,
@@ -32,30 +30,30 @@ pub fn calculate_soft_shadow<F: Float>(
 
     let mut step = u32::new(0);
     loop {
-        // 📉 OPTIMIERUNG 1: Testweise auf 24 Schritte reduzieren, falls 32 noch zu langsam ist
-        if step >= u32::new(24) { 
+        if step >= u32::new(24) {
             break;
         }
 
-        let current_ro = ro.clone();
-        let current_rd = rd.clone();
-        let p = current_ro.add(current_rd.scale(t));
+        let p = ro.clone().add(rd.clone().scale(t));
         
-        // 💡 KORREKTUR: `slots/materials/rotations` statt der alten Slices weiterreichen
-        let sdf_res = scene_sdf::<F>(
+        // Distance-only SDF (skips all 8 PBR channel reads & weighted blending!)
+        let mut h = scene_sdf_dist::<F>(
             p.clone(), time, blend_factor, active_slots,
-            slots, materials, rotations,
-            arch.clone(), fold.clone()
+            slots, rotations,
+            arch.clone(), fold.clone(),
         );
-        let mut h = sdf_res.d;
         
-        // 🟢 SDF-OBJEKT-TENSOR: Grid-Slots blockieren den Schattenstrahl
-        // ebenfalls (KEIN Sphere-Bound — sonst Phantom-Schatten-Ring).
-        let plan_res = scene_map_with_material::<F>(
-            p, objects, bound_offset, false,
+        // Guard expensive 3D voxel grid lookup with cheap header sphere check
+        let grid_bound_d = objects_min_bound_distance::<F>(
+            p.clone(), objects, bound_offset,
         );
-        if plan_res.d < h {
-            h = plan_res.d;
+        if grid_bound_d < h {
+            let plan_res = scene_map_with_material::<F>(
+                p, objects, bound_offset, false,
+            );
+            if plan_res.d < h {
+                h = plan_res.d;
+            }
         }
 
         if h < F::new(0.001) {
@@ -65,14 +63,11 @@ pub fn calculate_soft_shadow<F: Float>(
         
         res = res.min(shadow_softness_k * h / t);
         
-        // 🟢 MASSIVER FPS-BOOST: Early Exit im Kernschatten
-        // Wenn es bereits fast komplett schwarz ist, rechenintensiven Strahl stoppen!
         if res < F::new(0.02) {
             res = F::new(0.0);
             break;
         }
 
-        // Schrittweite dynamisch anpassen
         t += h.max(F::new(0.04));
         if t > t_max {
             break;

@@ -70,40 +70,54 @@ impl<F: Float> Vec3<F> {
     }
     
     pub fn add(self, other: Vec3<F>) -> Vec3<F> {
-        Vec3::<F>::new(self.x + other.x, self.y + other.y, self.z + other.z) // 💡 KORREKTUR: ::<F> hinzugefügt
+        Vec3::<F> {
+            x: self.x + other.x,
+            y: self.y + other.y,
+            z: self.z + other.z,
+        }
     }
     
     pub fn sub(self, other: Vec3<F>) -> Vec3<F> {
-        Vec3::<F>::new(self.x - other.x, self.y - other.y, self.z - other.z) // 💡 KORREKTUR: ::<F> hinzugefügt
+        Vec3::<F> {
+            x: self.x - other.x,
+            y: self.y - other.y,
+            z: self.z - other.z,
+        }
     }
     
     pub fn scale(self, factor: F) -> Vec3<F> {
-        Vec3::<F>::new(self.x * factor, self.y * factor, self.z * factor)    // 💡 KORREKTUR: ::<F> hinzugefügt
+        Vec3::<F> {
+            x: self.x * factor,
+            y: self.y * factor,
+            z: self.z * factor,
+        }
     }
     
     pub fn dot(self, other: Vec3<F>) -> F {
         self.x * other.x + self.y * other.y + self.z * other.z
     }
+
+    pub fn length_sq(self) -> F {
+        self.x * self.x + self.y * self.y + self.z * self.z
+    }
     
     pub fn length(self) -> F {
-        // 💡 KORREKTUR: .sqrt() muss als Methode auf dem Wert aufgerufen werden!
-        self.dot(self).sqrt() 
+        (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
     }
     
     pub fn normalize(self) -> Vec3<F> {
-        let len = self.length();
-        let mut x = self.x;
-        let mut y = self.y;
-        let mut z = self.z;
-        if len > F::new(0.0) {
-            let factor = F::new(1.0) / len;
-            x = self.x * factor;
-            y = self.y * factor;
-            z = self.z * factor;
+        // Branchless inverse-sqrt: avoids Wave64 control-flow divergence on Vega 8
+        // and maps directly to hardware v_rsq_f32!
+        let len_sq = self.x * self.x + self.y * self.y + self.z * self.z;
+        let inv_len = F::new(1.0) / len_sq.max(F::new(1e-12)).sqrt();
+        Vec3::<F> {
+            x: self.x * inv_len,
+            y: self.y * inv_len,
+            z: self.z * inv_len,
         }
-        Vec3::<F>::new(x, y, z) // 💡 KORREKTUR: ::<F> hinzugefügt
     }
 }
+
 
 #[cube]
 pub fn smin<F: Float>(a: F, b: F, k: F) -> F {
