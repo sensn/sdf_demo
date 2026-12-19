@@ -139,6 +139,52 @@ pub struct ApplicationState {
     // 🟢 PARAM-GUI: Objekt / Statue-Konfiguration (Obj-Tab)
     pub bounding_sphere_radius_offset: f32, // Proximity-Schranke (default 0.1)
     pub mesh_scale_factor: f32,             // Mesh-Normalisierung (0.1..1.0, default 0.8)
+
+    // 🟢 MATERIAL_ID_FEATURE: Einheitliches Material-Register (MATERIAL_ID_FEATURE.md §2).
+    // Index = mat_id (0..16); mat_id 0 = None. Jede Komponente liest ihr
+    // Material aus dieser Tabelle: Arch 1..5, Slots 6..20, Grid-Objekte 21..24.
+    pub mats: Vec<MaterialDef>,
+    /// Aktuell in der GUI ausgewähltes Material (Mat-Tab Bibliothek).
+    pub current_selected_material: usize,
+    /// SDF-Grid-Objekte: Reflektions-Gate (mat_id 21..24, RenderSettings-Fallback).
+    pub sdf_reflection_gate: f32,
+
+    // 🟢 MATS v2 (Design wie Slot-Objekte):
+    /// Zuweisung der 5 Arch-Komponenten: [Floor, Ceiling, Pillars, WallArches, Decor]
+    /// → Index in `mats` (Default 1..5 = die 5 Arch-Stein-Materialien).
+    pub arch_mat_ids: [usize; 5],
+    /// Zuweisung pro Slot-Objekt (Index = Slot) → Material-Index (Default 6+i).
+    pub slot_mat_assign: Vec<usize>,
+    /// Zuweisung pro SDF-Grid-Objekt (Index = Grid-Slot) → Material-Index
+    /// (Default: mat_id = 21+i — d.h. außerhalb der Bibliothek → Grid-Header-
+    /// Fallback; sobald der User ein Material zuweist, gilt es einheitlich).
+    pub sdf_mat_assign: Vec<usize>,
+}
+
+/// 🟢 MATERIAL_ID_FEATURE: Ein Material der Bibliothek (12 floats im MATS-Tensor).
+#[derive(Clone, Debug)]
+pub struct MaterialDef {
+    pub name: String,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub emissive: f32,
+    pub specular: f32,
+    /// Per-Material Reflektions-Gate (0 = nie, 1 = immer reflektieren).
+    pub reflection_gate: f32,
+}
+
+impl MaterialDef {
+    pub fn default_grey() -> Self {
+        Self {
+            name: "Default Grey".to_string(),
+            r: 0.55, g: 0.52, b: 0.50,
+            roughness: 0.5, metallic: 0.0, emissive: 0.0,
+            specular: 0.5, reflection_gate: 1.0,
+        }
+    }
 }
 
 impl Default for ApplicationState {
@@ -283,8 +329,69 @@ impl Default for ApplicationState {
             // 🟢 PARAM-GUI: Objekt / Statue-Konfiguration-Defaults
             bounding_sphere_radius_offset: 0.1,
             mesh_scale_factor: 0.8,
+
+            // 🟢 MATERIAL_ID_FEATURE: Default-Bibliothek (MATERIAL_ID_FEATURE.md §2.6).
+            // Index 0 = None (ungenutzt); 1..5 Arch; 6..8 Slot-Defaults;
+            // 9..20 Default Grey; 21..24 Statue Gold.
+            mats: default_material_library(),
+            current_selected_material: 1,
+            sdf_reflection_gate: 0.25,
+
+            // 🟢 MATS v2: Arch liest Floor/Ceiling/Pillars/WallArches/Decor aus
+            // Material 1..5 (Stein-Defaults), Slots aus 6+i, Grid via Header.
+            arch_mat_ids: [1, 2, 3, 4, 5],
+            slot_mat_assign: (0..15).map(|i| 6 + i).collect(),
+            sdf_mat_assign: (0..4).map(|i| 21 + i).collect(),
         }
     }
+}
+
+/// 🟢 MATERIAL_ID_FEATURE: Standard-Materialbibliothek (16 Einträge).
+pub fn default_material_library() -> Vec<MaterialDef> {
+    let mut m = Vec::with_capacity(16);
+    m.push(MaterialDef::default_grey()); // mat_id 0 = None
+    // mat_id 1..5: Arch-Komponenten (Stein-Optik wie bisher hardcodiert).
+    for (name, r, g, b) in [
+        ("Floor Stone", 0.7, 0.7, 0.7),
+        ("Ceiling Stone", 0.7, 0.7, 0.7),
+        ("Pillar Stone", 0.7, 0.7, 0.7),
+        ("Wall Arch", 0.7, 0.7, 0.7),
+        ("Decor", 0.7, 0.7, 0.7),
+    ] {
+        m.push(MaterialDef {
+            name: name.to_string(),
+            r, g, b,
+            roughness: 0.8, metallic: 0.0, emissive: 0.0,
+            specular: 0.2, reflection_gate: 0.25,
+        });
+    }
+    // mat_id 6..8: Alte Slot-Defaults (Crystal/Gyroid/Torus).
+    for (name, r, g, b, rough, metal, spec) in [
+        ("Crystal Red", 1.0, 0.0, 0.0, 0.2, 1.0, 1.0),
+        ("Gyroid Green", 0.0, 1.0, 0.0, 0.5, 0.0, 0.5),
+        ("Torus Blue", 0.0, 0.0, 1.0, 0.1, 0.8, 1.0),
+    ] {
+        m.push(MaterialDef {
+            name: name.to_string(),
+            r, g, b,
+            roughness: rough, metallic: metal, emissive: 0.0,
+            specular: spec, reflection_gate: 0.25,
+        });
+    }
+    // mat_id 9..20: Default Grey.
+    while m.len() < 21 {
+        m.push(MaterialDef::default_grey());
+    }
+    // mat_id 21..24: Statue Gold (alte Statue-Defaults).
+    for i in 0..4 {
+        m.push(MaterialDef {
+            name: format!("Statue {}", i + 1),
+            r: 0.85, g: 0.7, b: 0.3,
+            roughness: 0.35, metallic: 0.8, emissive: 0.0,
+            specular: 0.5, reflection_gate: 0.25,
+        });
+    }
+    m
 }
 
 use crate::kernel::{
@@ -544,6 +651,88 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
 
     packed
 }
+
+    /// 🟢 MATS v2: MATS-Tensor packen — Bibliothek dynamisch (12 floats pro
+    /// Material), aufgerundet auf Vielfache von 12. Slot-Assignments (mat_id
+    /// 6..20) und Arch-Gate-Fallbacks reisen in ArchParams/RenderSettings.
+    /// Layout pro Material: [r,g,b, rough,metal,emiss,spec, gate,
+    /// glow_r,glow_g,glow_b, pad]; glow_rgb = albedo·emissive (CPU-precompute).
+    pub fn mats_data(&self) -> Vec<GpuFloat> {
+        let n_mats = self.mats.len().max(1);
+        let count = n_mats * crate::gpu_iced::MATS_STRIDE;
+        let mut packed = vec![to_gpu(0.0_f32); count];
+        for (id, mat) in self.mats.iter().enumerate() {
+            let base = id * crate::gpu_iced::MATS_STRIDE;
+            packed[base]     = to_gpu(mat.r);
+            packed[base + 1] = to_gpu(mat.g);
+            packed[base + 2] = to_gpu(mat.b);
+            packed[base + 3] = to_gpu(mat.roughness);
+            packed[base + 4] = to_gpu(mat.metallic);
+            packed[base + 5] = to_gpu(mat.emissive);
+            packed[base + 6] = to_gpu(mat.specular);
+            packed[base + 7] = to_gpu(mat.reflection_gate);
+            packed[base + 8] = to_gpu(mat.r * mat.emissive);
+            packed[base + 9] = to_gpu(mat.g * mat.emissive);
+            packed[base + 10] = to_gpu(mat.b * mat.emissive);
+            packed[base + 11] = to_gpu(0.0_f32); // pad
+        }
+        packed
+    }
+
+    /// 🟢 MATERIAL_ID_FEATURE: Bibliothek als Textformat speichern/laden
+    /// (1 Zeile pro Material: name|r,g,b,rough,metal,emiss,spec,gate —
+    /// ohne serde-Dependency, robust, Menschen-lesbar).
+    pub fn materials_to_text(&self) -> String {
+        let mut out = String::new();
+        for mat in &self.mats {
+            out.push_str(&format!(
+                "{}|{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}\n",
+                mat.name.replace('|', "_"),
+                mat.r, mat.g, mat.b,
+                mat.roughness, mat.metallic, mat.emissive,
+                mat.specular, mat.reflection_gate
+            ));
+        }
+        out
+    }
+
+    pub fn materials_from_text(&mut self, text: &str) {
+        let mut mats = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() { continue; }
+            let (name, vals) = match line.split_once('|') {
+                Some(nv) => nv,
+                None => continue,
+            };
+            let v: Vec<f32> = vals
+                .split(',')
+                .filter_map(|s| s.trim().parse::<f32>().ok())
+                .collect();
+            if v.len() < 8 { continue; }
+            mats.push(MaterialDef {
+                name: name.to_string(),
+                r: v[0], g: v[1], b: v[2],
+                roughness: v[3], metallic: v[4], emissive: v[5],
+                specular: v[6], reflection_gate: v[7],
+            });
+        }
+        if !mats.is_empty() {
+            self.mats = mats;
+            // 🟢 MATS v2: Assignments auf neue Bibliotheksgröße klemmen.
+            let n = self.mats.len();
+            for a in self.arch_mat_ids.iter_mut() {
+                *a = (*a).min(n - 1);
+            }
+            for a in self.slot_mat_assign.iter_mut() {
+                *a = (*a).min(n - 1);
+            }
+            for a in self.sdf_mat_assign.iter_mut() {
+                *a = (*a).min(n - 1);
+            }
+        }
+    }
+
     /// Umwelt-Struct (ersetzt Tensor 4 / env_data()[16]): Licht, Farben, Nebel.
     /// fog_enabled als u32-Flag 0/1 (params3) statt f32.
    pub fn env_launch(&self) -> EnvSettingsLaunch<GpuFloat> {
@@ -595,6 +784,22 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
 
     /// Architektur-Struct (ersetzt Tensor 5 / arch_data()[12]).
     pub fn arch_launch(&self) -> ArchParamsLaunch<GpuFloat> {
+        // 🟢 MATS v2 (Design wie Slots): mat_id-Assignments als 5 x 12 floats
+        // in den Arch-Params — der Kernel liest PBR/Glow/Gate fuer die
+        // Architektur direkt aus ArchParams (kein separater MATS-Lookup mehr).
+        let mut arch_mats = [[0.0_f32; 12]; 5];
+        for (comp, mat_id) in arch_mats.iter_mut().zip(self.arch_mat_ids.iter()) {
+            if let Some(mat) = self.mats.get(*mat_id) {
+                for (dst, src) in comp.iter_mut().zip([
+                    mat.r, mat.g, mat.b, mat.roughness, mat.metallic, mat.emissive,
+                    mat.specular, mat.reflection_gate,
+                    mat.r * mat.emissive, mat.g * mat.emissive, mat.b * mat.emissive, 0.0,
+                ]) {
+                    *dst = src;
+                }
+            }
+        }
+        let m = |comp: usize, f: usize| to_gpu(arch_mats[comp][f]);
         ArchParamsLaunch::<GpuFloat> {
             pillar_dist: to_gpu(self.pillar_dist),
             pillar_thick: to_gpu(self.pillar_thick),
@@ -605,6 +810,26 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
             decor_freq: to_gpu(self.decor_freq),
             decor_depth: to_gpu(self.decor_depth),
             decor_thick: to_gpu(self.decor_thick),
+            floor_mat_r: m(0, 0), floor_mat_g: m(0, 1), floor_mat_b: m(0, 2),
+            floor_mat_rough: m(0, 3), floor_mat_metal: m(0, 4),
+            floor_mat_emiss: m(0, 5), floor_mat_spec: m(0, 6), floor_mat_gate: m(0, 7),
+            floor_mat_glow_r: m(0, 8), floor_mat_glow_g: m(0, 9), floor_mat_glow_b: m(0, 10),
+            ceil_mat_r: m(1, 0), ceil_mat_g: m(1, 1), ceil_mat_b: m(1, 2),
+            ceil_mat_rough: m(1, 3), ceil_mat_metal: m(1, 4),
+            ceil_mat_emiss: m(1, 5), ceil_mat_spec: m(1, 6), ceil_mat_gate: m(1, 7),
+            ceil_mat_glow_r: m(1, 8), ceil_mat_glow_g: m(1, 9), ceil_mat_glow_b: m(1, 10),
+            pillar_mat_r: m(2, 0), pillar_mat_g: m(2, 1), pillar_mat_b: m(2, 2),
+            pillar_mat_rough: m(2, 3), pillar_mat_metal: m(2, 4),
+            pillar_mat_emiss: m(2, 5), pillar_mat_spec: m(2, 6), pillar_mat_gate: m(2, 7),
+            pillar_mat_glow_r: m(2, 8), pillar_mat_glow_g: m(2, 9), pillar_mat_glow_b: m(2, 10),
+            arch_mat_r: m(3, 0), arch_mat_g: m(3, 1), arch_mat_b: m(3, 2),
+            arch_mat_rough: m(3, 3), arch_mat_metal: m(3, 4),
+            arch_mat_emiss: m(3, 5), arch_mat_spec: m(3, 6), arch_mat_gate: m(3, 7),
+            arch_mat_glow_r: m(3, 8), arch_mat_glow_g: m(3, 9), arch_mat_glow_b: m(3, 10),
+            decor_mat_r: m(4, 0), decor_mat_g: m(4, 1), decor_mat_b: m(4, 2),
+            decor_mat_rough: m(4, 3), decor_mat_metal: m(4, 4),
+            decor_mat_emiss: m(4, 5), decor_mat_spec: m(4, 6), decor_mat_gate: m(4, 7),
+            decor_mat_glow_r: m(4, 8), decor_mat_glow_g: m(4, 9), decor_mat_glow_b: m(4, 10),
         }
     }
 
@@ -645,6 +870,27 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
 
             // 🟢 SDF-OBJEKT-TENSOR: Zentrum/Größe/PBR pro Slot im Objekt-Tensor.
             bounding_sphere_radius_offset: to_gpu(self.bounding_sphere_radius_offset),
+
+            // 🟢 MATERIAL_ID_FEATURE: Grid-Reflektions-Gate (RenderSettings-Fallback).
+            sdf_reflection_gate: to_gpu(self.sdf_reflection_gate),
+
+            // 🟢 MATS v2: 15 Slot-Assignments (slot i → Material arch_mat_ids...)
+            // — als mat-IDs gepackt, Kernel übersetzt im Slot-Loop.
+            slot_mat_ids: [
+                self.mat_id_for_slot(0), self.mat_id_for_slot(1), self.mat_id_for_slot(2),
+                self.mat_id_for_slot(3), self.mat_id_for_slot(4), self.mat_id_for_slot(5),
+                self.mat_id_for_slot(6), self.mat_id_for_slot(7), self.mat_id_for_slot(8),
+                self.mat_id_for_slot(9), self.mat_id_for_slot(10), self.mat_id_for_slot(11),
+                self.mat_id_for_slot(12), self.mat_id_for_slot(13), self.mat_id_for_slot(14),
+            ],
+        }
+    }
+
+    /// 🟢 MATS v2: mat_id des Slots i aus den GUI-Zuweisungen (default: 6+i).
+    fn mat_id_for_slot(&self, i: usize) -> u32 {
+        match self.slot_mat_assign.get(i) {
+            Some(v) => *v as u32,
+            None => (6 + i) as u32,
         }
     }
 

@@ -48,6 +48,14 @@ pub const MATERIALS_COUNT: usize = MAX_SLOTS * 4; // 400
 /// CPU-precomputed statt 3 Euler-Winkel) — Stride 3 → 9.
 pub const ROTATIONS_COUNT: usize = MAX_SLOTS * 9; // 900
 
+/// 🟢 MATERIAL_ID_FEATURE: Einheitliches Material-Register —
+/// dynamische Bibliothek (12 floats pro Material, mats_data() rundet auf
+/// Vielfache von 12 auf). mat_id = Index in der Bibliothek.
+/// 0=None/Shell, 1..5 Arch-Defaults, 6..20 Slot-Defaults, 21..24 Grid-Defaults.
+pub const MATS_STRIDE: usize = 12;
+pub const MATS_COUNT_MATS: usize = 16; // Anfangsgröße der Default-Bibliothek (wächst per GUI)
+pub const MATS_COUNT: usize = MATS_COUNT_MATS * MATS_STRIDE; // 192 (initiale Buffer-Größe)
+
 pub const MAX_SDF_OBJECTS: usize = 4;
 pub const SDF_HEADER_STRIDE: usize = 24;
 pub const SDF_GRID_RES: usize = crate::sdf_preprocessor::SDF_GRID_RES; // 64
@@ -60,6 +68,8 @@ pub const MATERIALS_BYTES: usize = MATERIALS_COUNT * 4;
 /// 🟢 OPTIMIZATION A: Matrix-Stride 9 → immer 16-Byte-multiples Byte-Offset
 /// pro Slot (9×4 = 36 Bytes; Slot-Base i*9 Elemente bleibt ganzzahlig in f32).
 pub const ROTATIONS_BYTES: usize = ROTATIONS_COUNT * 4;
+/// 🟢 MATERIAL_ID_FEATURE: MATS-Buffer (192 floats = 768 Bytes).
+pub const MATS_BYTES: usize = MATS_COUNT * 4;
 pub const SDF_OBJECTS_BYTES: usize = SDF_OBJECTS_FLOATS * 4;
 
 const CUBE_DIM_X: u32 = 8;
@@ -94,6 +104,10 @@ pub struct SdfPipeline {
     pub materials_handle: Handle,
     pub rotations_handle: Handle,
     pub sdf_objects_handle: Handle,
+    /// 🟢 MATERIAL_ID_FEATURE: Material-Register (16 × 12 floats).
+    pub mats_handle: Handle,
+    /// 🟢 MATS v2: Aktuelle Element-Anzahl des MATS-Buffers (Bibliothek wächst).
+    pub mats_elems: usize,
     bind_group: Option<wgpu::BindGroup>,
 }
 
@@ -152,7 +166,7 @@ impl SdfPipeline {
     /// Schreibt die Tensor-Register + Objekt-Tensor in die cubecl-Buffer.
     /// Nutzt dieselbe wgpu-Queue wie cubecl → Schreibreihenfolge vor
     /// Kernel-Launch ist garantiert.
-    pub fn write_state_buffers(&self, s: &ApplicationState) {
+    pub fn write_state_buffers(&mut self, s: &ApplicationState) {
         let write = |handle: &Handle, data: &[u8]| {
             let resource = self
                 .client
@@ -170,6 +184,20 @@ impl SdfPipeline {
         write(&self.rotations_handle, bytemuck::cast_slice(&packed_rotations));
         let packed_objects = s.sdf_objects_data();
         write(&self.sdf_objects_handle, bytemuck::cast_slice(&packed_objects));
+        // 🟢 MATERIAL_ID_FEATURE: Material-Register schreiben.
+        let packed_mats = s.mats_data();
+        // 🟢 MATS v2: Buffer bei wachsender Bibliothek („+ New Slot"-Button)
+        // dynamisch neu allokieren — die Shape folgt dem gepackten Vektor.
+        // Die BindGroup hängt NICHT an mats (nur output + resolution), sie
+        // bleibt gültig — kein Invalidieren nötig (verursachte den Panik
+        // „bind_group is built in SdfPipeline::new“ nach dem ersten + New).
+        let mats_elems = packed_mats.len();
+        if mats_elems != self.mats_elems {
+            let new_handle = self.client.empty(mats_elems * 4);
+            self.mats_handle = new_handle;
+            self.mats_elems = mats_elems;
+        }
+        write(&self.mats_handle, bytemuck::cast_slice(&packed_mats));
     }
 
     /// Kompiliert den CubeCL-Kernel (WGSL-Codegen) und startet den Compute-Pass.
@@ -225,6 +253,15 @@ impl SdfPipeline {
             )
         };
 
+        // 🟢 MATERIAL_ID_FEATURE: MATS-Tensor als Kernel-Param #6 (dynamische Größe).
+        let mats_arg = unsafe {
+            TensorArg::from_raw_parts(
+                self.mats_handle.clone(),
+                (&[self.mats_elems]).into(),
+                (&[1usize]).into(),
+            )
+        };
+
 raymarch_sdf_kernel::launch::<GpuFloat>(
 
             &self.client,
@@ -236,6 +273,7 @@ raymarch_sdf_kernel::launch::<GpuFloat>(
             materials_arg,
             rotations_arg,
             objects_arg,
+            mats_arg,
             s.camera_launch(),
             s.env_launch(),
             s.arch_launch(),
@@ -251,10 +289,25 @@ raymarch_sdf_kernel::launch::<GpuFloat>(
        // self.launch_kernel(w, h, s, time);
        self.launch_kernel(w, h, s, to_gpu(time));
 
+        // 🟢 Robustheit: falls die BindGroup zwischendurch None wurde (sollte
+        // nach dem Entfernen des Invalidierens nicht mehr passieren), hier
+        // sicherstellen, dass sie vor dem Blit existiert (&mut self!).
+        if self.bind_group.is_none() {
+            self.rebuild_bind_group();
+        }
     }
 
     /// Blit: Raymarch-Buffer → Surface-Back-Buffer (eigener Encoder/Submit).
+    /// 🟢 Robustheit: fehlende BindGroup (z. B. nach Re-Allokation zwischen
+    /// prepare und render) wird lazy neu gebaut statt zu paniken.
     pub fn render(&self, target: &wgpu::TextureView, encoder: &mut wgpu::CommandEncoder) {
+        if self.bind_group.is_none() {
+            // &self → kein Lazy-Rebuild möglich; die BindGroup wird in new()
+            // und resize() immer gebaut. Fallback: Frame überspringen statt
+            // Panik (robust gegen Reihenfolge-Änderungen im iced-Renderpath).
+            eprintln!("SdfPipeline::render ohne BindGroup — Frame übersprungen");
+            return;
+        }
         let bind_group = self
             .bind_group
             .as_ref()
@@ -352,6 +405,8 @@ impl iced::widget::shader::Pipeline for SdfPipeline {
         let materials_handle = client.empty(MATERIALS_BYTES);
         let rotations_handle = client.empty(ROTATIONS_BYTES);
         let sdf_objects_handle = client.empty(SDF_OBJECTS_BYTES);
+        let mats_handle = client.empty(MATS_BYTES);
+        let mats_elems = MATS_COUNT;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Screen Shader"),
@@ -453,6 +508,8 @@ impl iced::widget::shader::Pipeline for SdfPipeline {
             materials_handle,
             rotations_handle,
             sdf_objects_handle,
+            mats_handle,
+            mats_elems,
             bind_group: None,
         };
         pipeline.rebuild_bind_group();

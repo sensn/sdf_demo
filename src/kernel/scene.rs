@@ -6,7 +6,201 @@ use cubecl::frontend::CubeType;
 use cubecl::prelude::*;
 
 use super::objects::{evaluate_dynamic_crystal, evaluate_dynamic_gyroid, evaluate_dynamic_torus};
-use super::types::{ArchParams, FoldParams, SdfResult, Vec3};
+use super::types::{ArchParams, FoldParams, SdfResult, Vec2, Vec3};
+
+/// 🟢 MATERIAL_ID_FEATURE:mat_id-Konventionen (MATERIAL_ID_FEATURE.md §2.1)
+///   0 = None/Bounding-Shell, 1..5 = Arch (Floor, Ceiling, Pillars, WallArches, Decor)
+///   6..20 = Slot-Objekte (6 + slot_index), 21..24 = SDF-Grid-Objekte (21 + slot_index)
+/// 🟢 MATS v2: Bibliothek dynamisch (12 floats pro Material im MATS-Tensor);
+/// Arch-Materialien reisen direkt in ArchParams (5×12 floats, selbes Layout),
+/// Slot-Assignments in RenderSettings.slot_mat_ids. Grenze: mat_id < mats_len
+/// wird als Parameter übergeben (mats_len_in_mats), damit der Kernel nie
+/// außerhalb des Tensors liest.
+#[cube]
+pub fn mats_stride() -> usize {
+    usize::new(12)
+}
+
+/// 🟢 MATS v2: Material aus der MATS-Tabelle laden (dynamische Bibliothek,
+/// mats_len = Anzahl Materialien × 12 Elemente). Ungültige mat_id →
+/// Neutralwerte (Stein).
+#[cube]
+pub fn lookup_scene_material<F: Float>(
+    mats: &Tensor<F>,
+    mat_id: F,
+    mats_len_elems: usize,
+) -> SdfResult<F> {
+    let id_f = mat_id.floor();
+    let n_mats = mats_len_elems / mats_stride();
+    let ok = (id_f >= F::new(0.0)) && (id_f < F::cast_from(n_mats as u32));
+    let idx = usize::cast_from(u32::cast_from(id_f.max(F::new(0.0))));
+    let base = idx * mats_stride();
+
+    let r = select(ok, mats[base], F::new(0.55));
+    let g = select(ok, mats[base + usize::new(1)], F::new(0.52));
+    let b = select(ok, mats[base + usize::new(2)], F::new(0.50));
+    let rough = select(ok, mats[base + usize::new(3)], F::new(0.8));
+    let metal = select(ok, mats[base + usize::new(4)], F::new(0.0));
+    let emiss = select(ok, mats[base + usize::new(5)], F::new(0.0));
+    let spec = select(ok, mats[base + usize::new(6)], F::new(0.5));
+
+    SdfResult::<F> {
+        d: F::new(0.0),
+        r,
+        g,
+        b,
+        roughness: rough,
+        metallic: metal,
+        emissive: emiss,
+        specular: spec,
+    }
+}
+
+/// 🟢 MATS v2: Glow-Beitrag eines Materials am Punkt d (feldweise Rückgabe —
+/// Struct-Assign ist im Expand-Context nicht erlaubt).
+/// glow_rgb (MATS[8..11]) ist CPU-seitig = albedo·emissive vorgerechnet —
+/// hier bleibt nur der 1/(d)-Kernel. mat_id<0 oder >= n_mats → kein Beitrag.
+#[cube]
+pub fn accumulate_glow<F: Float>(
+    mats: &Tensor<F>,
+    mat_id: F,
+    d: F,
+    mats_len_elems: usize,
+) -> Vec3<F> {
+    let kernel = F::new(0.01) / (d + F::new(0.02));
+    let id_f = mat_id.floor();
+    let n_mats = mats_len_elems / mats_stride();
+    let ok = (id_f >= F::new(0.0)) && (id_f < F::cast_from(n_mats as u32));
+    let idx = usize::cast_from(u32::cast_from(id_f.max(F::new(0.0))));
+    let base = idx * mats_stride() + usize::new(8);
+    let gr = select(ok, mats[base], F::new(0.0));
+    let gg = select(ok, mats[base + usize::new(1)], F::new(0.0));
+    let gb = select(ok, mats[base + usize::new(2)], F::new(0.0));
+    Vec3::<F>::new(kernel * gr, kernel * gg, kernel * gb)
+}
+
+/// 🟢 MATS v2: Gate-Beitrag (Reflection-Gate) eines Materials aus MATS.
+#[cube]
+pub fn material_gate<F: Float>(mats: &Tensor<F>, mat_id: F, mats_len_elems: usize) -> F {
+    let id_f = mat_id.floor();
+    let n_mats = mats_len_elems / mats_stride();
+    let ok = (id_f >= F::new(0.0)) && (id_f < F::cast_from(n_mats as u32));
+    let idx = usize::cast_from(u32::cast_from(id_f.max(F::new(0.0))));
+    select(ok, mats[idx * mats_stride() + usize::new(7)], F::new(1.0))
+}
+
+/// 🟢 MATS v2: PBR + Gate einer Arch-Komponente direkt aus ArchParams
+/// (die 5×12 Material-Floats reisen im Arch-Struct — kein MATS-Read).
+/// arch_mat_id: 1=Floor, 2=Ceiling, 3=Pillars, 4=WallArches, 5=Decor.
+/// Rückgabe: SdfResult (d=0) mit specular=gate (gate reist im spec-Slot nicht —
+/// eigenes Feld: wir nutzen den Rückgabewert über 2 Funktionen, siehe unten).
+#[cube]
+pub fn arch_material<F: Float>(arch: ArchParams<F>, arch_mat_id: F) -> SdfResult<F> {
+    let id = arch_mat_id.floor();
+    // Floor
+    let is_floor = (id >= F::new(0.5)) && (id < F::new(1.5));
+    let r = select(is_floor, arch.floor_mat_r, F::new(0.55));
+    let g = select(is_floor, arch.floor_mat_g, F::new(0.52));
+    let b = select(is_floor, arch.floor_mat_b, F::new(0.50));
+    let rough = select(is_floor, arch.floor_mat_rough, F::new(0.8));
+    let metal = select(is_floor, arch.floor_mat_metal, F::new(0.0));
+    let emiss = select(is_floor, arch.floor_mat_emiss, F::new(0.0));
+    let spec = select(is_floor, arch.floor_mat_spec, F::new(0.5));
+    let gate = select(is_floor, arch.floor_mat_gate, F::new(1.0));
+    // Ceiling
+    let is_ceil = (id >= F::new(1.5)) && (id < F::new(2.5));
+    let r = select(is_ceil, arch.ceil_mat_r, r);
+    let g = select(is_ceil, arch.ceil_mat_g, g);
+    let b = select(is_ceil, arch.ceil_mat_b, b);
+    let rough = select(is_ceil, arch.ceil_mat_rough, rough);
+    let metal = select(is_ceil, arch.ceil_mat_metal, metal);
+    let emiss = select(is_ceil, arch.ceil_mat_emiss, emiss);
+    let spec = select(is_ceil, arch.ceil_mat_spec, spec);
+    let gate = select(is_ceil, arch.ceil_mat_gate, gate);
+    // Pillars
+    let is_pill = (id >= F::new(2.5)) && (id < F::new(3.5));
+    let r = select(is_pill, arch.pillar_mat_r, r);
+    let g = select(is_pill, arch.pillar_mat_g, g);
+    let b = select(is_pill, arch.pillar_mat_b, b);
+    let rough = select(is_pill, arch.pillar_mat_rough, rough);
+    let metal = select(is_pill, arch.pillar_mat_metal, metal);
+    let emiss = select(is_pill, arch.pillar_mat_emiss, emiss);
+    let spec = select(is_pill, arch.pillar_mat_spec, spec);
+    let gate = select(is_pill, arch.pillar_mat_gate, gate);
+    // Wall Arches
+    let is_arch = (id >= F::new(3.5)) && (id < F::new(4.5));
+    let r = select(is_arch, arch.arch_mat_r, r);
+    let g = select(is_arch, arch.arch_mat_g, g);
+    let b = select(is_arch, arch.arch_mat_b, b);
+    let rough = select(is_arch, arch.arch_mat_rough, rough);
+    let metal = select(is_arch, arch.arch_mat_metal, metal);
+    let emiss = select(is_arch, arch.arch_mat_emiss, emiss);
+    let spec = select(is_arch, arch.arch_mat_spec, spec);
+    let gate = select(is_arch, arch.arch_mat_gate, gate);
+    // Decor
+    let is_decor = (id >= F::new(4.5)) && (id < F::new(5.5));
+    let r = select(is_decor, arch.decor_mat_r, r);
+    let g = select(is_decor, arch.decor_mat_g, g);
+    let b = select(is_decor, arch.decor_mat_b, b);
+    let rough = select(is_decor, arch.decor_mat_rough, rough);
+    let metal = select(is_decor, arch.decor_mat_metal, metal);
+    let emiss = select(is_decor, arch.decor_mat_emiss, emiss);
+    let spec = select(is_decor, arch.decor_mat_spec, spec);
+    let gate = select(is_decor, arch.decor_mat_gate, gate);
+
+    SdfResult::<F> {
+        d: F::new(0.0),
+        r, g, b,
+        roughness: rough,
+        metallic: metal,
+        emissive: emiss,
+        specular: spec + gate, // gate reist additiv im spec-Feld (siehe Arch-Gate-Doku unten)
+    }
+}
+
+/// 🟢 MATS v2: Arch-Gate isoliert (ohne den spec+gate-Trick — rechnet das
+/// additive Packen von arch_material wieder auseinander).
+#[cube]
+pub fn arch_gate<F: Float>(arch: ArchParams<F>, arch_mat_id: F) -> F {
+    let id = arch_mat_id.floor();
+    let is_floor = (id >= F::new(0.5)) && (id < F::new(1.5));
+    let gate = select(is_floor, arch.floor_mat_gate, F::new(1.0));
+    let is_ceil = (id >= F::new(1.5)) && (id < F::new(2.5));
+    let gate = select(is_ceil, arch.ceil_mat_gate, gate);
+    let is_pill = (id >= F::new(2.5)) && (id < F::new(3.5));
+    let gate = select(is_pill, arch.pillar_mat_gate, gate);
+    let is_arch = (id >= F::new(3.5)) && (id < F::new(4.5));
+    let gate = select(is_arch, arch.arch_mat_gate, gate);
+    let is_decor = (id >= F::new(4.5)) && (id < F::new(5.5));
+    select(is_decor, arch.decor_mat_gate, gate)
+}
+
+/// 🟢 MATS v2: Glow-RGB einer Arch-Komponente direkt aus ArchParams.
+#[cube]
+pub fn arch_glow<F: Float>(arch: ArchParams<F>, arch_mat_id: F) -> Vec3<F> {
+    let id = arch_mat_id.floor();
+    let is_floor = (id >= F::new(0.5)) && (id < F::new(1.5));
+    let gr = select(is_floor, arch.floor_mat_glow_r, F::new(0.0));
+    let gg = select(is_floor, arch.floor_mat_glow_g, F::new(0.0));
+    let gb = select(is_floor, arch.floor_mat_glow_b, F::new(0.0));
+    let is_ceil = (id >= F::new(1.5)) && (id < F::new(2.5));
+    let gr = select(is_ceil, arch.ceil_mat_glow_r, gr);
+    let gg = select(is_ceil, arch.ceil_mat_glow_g, gg);
+    let gb = select(is_ceil, arch.ceil_mat_glow_b, gb);
+    let is_pill = (id >= F::new(2.5)) && (id < F::new(3.5));
+    let gr = select(is_pill, arch.pillar_mat_glow_r, gr);
+    let gg = select(is_pill, arch.pillar_mat_glow_g, gg);
+    let gb = select(is_pill, arch.pillar_mat_glow_b, gb);
+    let is_arch = (id >= F::new(3.5)) && (id < F::new(4.5));
+    let gr = select(is_arch, arch.arch_mat_glow_r, gr);
+    let gg = select(is_arch, arch.arch_mat_glow_g, gg);
+    let gb = select(is_arch, arch.arch_mat_glow_b, gb);
+    let is_decor = (id >= F::new(4.5)) && (id < F::new(5.5));
+    let gr = select(is_decor, arch.decor_mat_glow_r, gr);
+    let gg = select(is_decor, arch.decor_mat_glow_g, gg);
+    let gb = select(is_decor, arch.decor_mat_glow_b, gb);
+    Vec3::<F>::new(gr, gg, gb)
+}
 
 /// Smooth-Min-Blend (identisch zur früheren Inline-Logik im Slot-Loop):
 /// erster Treffer (min_dist noch 1000) → d_obj direkt, sonst polynomialer Blend.
@@ -493,6 +687,171 @@ pub fn scene_sdf_dist<F: Float>(
     arch_d = arch_d.max(-(pillar_holes - arch.decor_thick));
 
     min_dist.min(arch_d)
+}
+
+/// 🟢 MATERIAL_ID_FEATURE: Hit-Ergebnis mit Material-ID (MATERIAL_ID_FEATURE.md §2.1).
+#[derive(Copy, Clone, CubeType)]
+#[cube(derive(Copy, Clone))]
+pub struct SceneHit<F: Float> {
+    pub mat: SdfResult<F>,
+    pub mat_id: F,
+}
+
+#[cube]
+pub fn scene_sdf_id<F: Float>(
+    p: Vec3<F>,
+    time: F,
+    blend_factor: F,
+    active_slots: u32,
+    slots: &Tensor<F>,
+    materials: &Tensor<F>,
+    rotations: &Tensor<F>,
+    arch: ArchParams<F>,
+    fold: FoldParams<F>,
+) -> SceneHit<F> {
+    let mat = scene_sdf::<F>(
+        p, time, blend_factor, active_slots, slots, materials, rotations, arch, fold,
+    );
+    // PBR kommt aus MATS am Hit-Punkt (main_kernel ruft lookup_scene_material);
+    // hier genügt die Distanz-Quelle: Slots dominieren normalerweise beim
+    // Material-Mix. Arch-Overwrite passiert in scene_sdf_arch_id (Hot-Loop).
+    SceneHit::<F> { mat, mat_id: F::new(0.0) }
+}
+
+/// 🟢 MATS v2: Distanz + mat_id des nächstliegenden Objekts.
+/// Slot-Loop: mat_id aus `slot_mat_ids[i]` (GUI-Zuweisung, RenderSettings).
+/// Arch-Komponenten werden einzeln bewertet; PBR/Glow/Gates reisen direkt in
+/// ArchParams (5×12 floats, vom Host aus der Bibliothek gepackt).
+#[cube]
+pub fn scene_sdf_dist_id<F: Float>(
+    p: Vec3<F>,
+    time: F,
+    blend_factor: F,
+    active_slots: u32,
+    slots: &Tensor<F>,
+    rotations: &Tensor<F>,
+    arch: ArchParams<F>,
+    fold: FoldParams<F>,
+    slot_mat_ids: [u32; 15],
+) -> Vec2<F> {
+    let cell_size = fold.cell_size;
+    let half_cell = fold.half_cell;
+
+    let local_p = Vec3::<F>::new(
+        p.x - cell_size * ((p.x + half_cell) / cell_size).floor(),
+        p.y - cell_size * ((p.y + half_cell) / cell_size).floor(),
+        p.z - cell_size * ((p.z + half_cell) / cell_size).floor(),
+    );
+
+    let mut min_dist = F::new(1000.0);
+    let mut min_id = F::new(0.0);
+    let slots_stride = usize::new(8);
+    let rotations_stride = usize::new(9);
+    let active_slots_us = usize::cast_from(active_slots);
+
+    let mut i = usize::new(0);
+    loop {
+        if i >= usize::new(15) || i >= active_slots_us {
+            break;
+        }
+
+        let slot_base = i * slots_stride;
+        let obj_type = u32::cast_from(slots[slot_base]);
+
+        if obj_type > u32::new(0) {
+            let obj_size: F = slots[slot_base + usize::new(1)];
+            let shifted_p_x: F = p.x - slots[slot_base + usize::new(2)];
+            let shifted_p_y: F = p.y - slots[slot_base + usize::new(3)];
+            let shifted_p_z: F = p.z - slots[slot_base + usize::new(4)];
+
+            let rot_base = i * rotations_stride;
+            let m00: F = rotations[rot_base];
+            let m01: F = rotations[rot_base + usize::new(1)];
+            let m02: F = rotations[rot_base + usize::new(2)];
+            let m10: F = rotations[rot_base + usize::new(3)];
+            let m11: F = rotations[rot_base + usize::new(4)];
+            let m12: F = rotations[rot_base + usize::new(5)];
+            let m20: F = rotations[rot_base + usize::new(6)];
+            let m21: F = rotations[rot_base + usize::new(7)];
+            let m22: F = rotations[rot_base + usize::new(8)];
+
+            let rx2: F = m00 * shifted_p_x + m01 * shifted_p_y + m02 * shifted_p_z;
+            let ry3: F = m10 * shifted_p_x + m11 * shifted_p_y + m12 * shifted_p_z;
+            let rz3: F = m20 * shifted_p_x + m21 * shifted_p_y + m22 * shifted_p_z;
+
+            let p_slot = Vec3::<F>::new(
+                rx2 - cell_size * ((rx2 + half_cell) / cell_size).floor(),
+                ry3 - cell_size * ((ry3 + half_cell) / cell_size).floor(),
+                rz3 - cell_size * ((rz3 + half_cell) / cell_size).floor(),
+            );
+
+            // 🟢 MATS v2: mat_id aus der GUI-Zuweisung (slot_mat_ids[i]).
+            let slot_mat_id = F::cast_from(slot_mat_ids[usize::cast_from(u32::cast_from(i))]);
+
+            let mut d_obj: F = F::new(1000.0);
+            if obj_type == u32::new(1) {
+                d_obj = evaluate_dynamic_crystal::<F>(p_slot.clone(), time, obj_size);
+            }
+            if obj_type == u32::new(2) {
+                d_obj = evaluate_dynamic_gyroid::<F>(p_slot.clone(), time, obj_size);
+            }
+            if obj_type == u32::new(3) {
+                d_obj = evaluate_dynamic_torus::<F>(p_slot.clone(), time, obj_size);
+            }
+
+            if min_dist > F::new(999.0) {
+                min_dist = d_obj;
+                min_id = slot_mat_id;
+            } else {
+                let h = (blend_factor - (min_dist - d_obj).abs()).max(F::new(0.0)) / blend_factor;
+                let old = min_dist;
+                min_dist = old.min(d_obj) - h * h * blend_factor * F::new(0.25);
+                // mat_id des nächstliegenden (Blends: das kleinere d gewinnt).
+                min_id = select(d_obj < old, slot_mat_id, min_id);
+            }
+        }
+        i += usize::new(1);
+    }
+
+    // ---- Architektur: Einzelbewertung mit mat_id 1..4 ----
+    let pillar_x = (local_p.x.abs() - arch.pillar_dist).abs() - arch.pillar_thick;
+    let pillar_z = (local_p.z.abs() - arch.pillar_dist).abs() - arch.pillar_thick;
+    let corner_pillars = pillar_x.max(pillar_z);
+
+    let room_floor = local_p.y + arch.room_height;
+    let room_ceiling = arch.room_height - local_p.y;
+    let floor_and_ceiling = room_floor.min(room_ceiling) - arch.ceiling_thick;
+
+    let arch_z =
+        (local_p.x * local_p.x + (local_p.y - arch.arch_height) * (local_p.y - arch.arch_height)).sqrt()
+            - arch.arch_radius;
+    let arch_x =
+        (local_p.z * local_p.z + (local_p.y - arch.arch_height) * (local_p.y - arch.arch_height)).sqrt()
+            - arch.arch_radius;
+    let wall_arches = arch_z.min(arch_x);
+
+    let mut arch_d = corner_pillars.min(floor_and_ceiling).max(-wall_arches);
+
+    let pillar_holes = ((local_p.x * arch.decor_freq).sin().abs()
+        + (local_p.y * arch.decor_freq).cos().abs()
+        + (local_p.z * arch.decor_freq).sin().abs())
+        * arch.decor_depth;
+    arch_d = arch_d.max(-(pillar_holes - arch.decor_thick));
+
+    // mat_id der Arch-Komponente: diejenige mit der kleinsten Distanz.
+    // 1 = Floor, 2 = Ceiling, 3 = Pillars, 4 = Wall Arches.
+    let arch_id = select(
+        corner_pillars <= floor_and_ceiling,
+        F::new(3.0),
+        select(local_p.y <= F::new(0.0), F::new(1.0), F::new(2.0)),
+    );
+    let arch_id = select(wall_arches < arch_d - F::new(0.001), F::new(4.0), arch_id);
+
+    let is_arch = arch_d < min_dist;
+    Vec2::<F> {
+        d: min_dist.min(arch_d),
+        mat_id: select(is_arch, arch_id, min_id),
+    }
 }
 
 

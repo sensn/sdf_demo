@@ -209,6 +209,25 @@ enum Message {
     SdfSlotSelected(usize),
     SdfLoadClicked,
     SdfClearClicked,
+
+    // -- 🟢 MATERIAL_ID_FEATURE: Material-Bibliothek (Mat-Tab) --------------
+    MatSelected(usize),
+    MatR(f32),
+    MatG(f32),
+    MatB(f32),
+    MatRoughness(f32),
+    MatMetallic(f32),
+    MatEmissive(f32),
+    MatSpecular(f32),
+    MatReflectionGate(f32),
+    MatNewClicked,
+    MatSaveClicked,
+    MatLoadClicked,
+    MatFilePicked(Option<(String, String)>),
+    SdfReflectionGate(f32),
+    // 🟢 MATS v2: Assignments per Dropdown in Obj/SDF-Tabs.
+    SlotMatAssign(usize, usize),   // (slot_index, material_index)
+    SdfMatAssign(usize, usize),    // (sdf_grid_index, material_index)
 }
 
 // =========================================================================
@@ -246,7 +265,7 @@ impl Default for IcedSdf {
                 vec![true, false, false, false, false], // Env
                 vec![true, false, false, false],        // Arch
                 vec![true, false],                      // Fold
-                vec![true, true, true],                 // Mat
+                vec![true, true, true, true],           // Mat (4 Accordions: Library/Assignments/Slot-PBR/Global)
                 vec![true, true, true, true],           // Obj
                 vec![true, false, false, true, false],  // SDF
                 vec![true, true, true],                 // Ctrl
@@ -640,7 +659,93 @@ fn new() -> (Self, Task<Message>) {
                 }
                 Task::none()
             }
+
+            // -- 🟢 MATERIAL_ID_FEATURE: Material-Bibliothek ---------------------
+            Message::MatSelected(i) => {
+                self.scene.state.current_selected_material = i.min(15);
+                Task::none()
+            }
+            Message::MatR(v) => { self.set_mat(|m| m.r = v); Task::none() }
+            Message::MatG(v) => { self.set_mat(|m| m.g = v); Task::none() }
+            Message::MatB(v) => { self.set_mat(|m| m.b = v); Task::none() }
+            Message::MatRoughness(v) => { self.set_mat(|m| m.roughness = v); Task::none() }
+            Message::MatMetallic(v) => { self.set_mat(|m| m.metallic = v); Task::none() }
+            Message::MatEmissive(v) => { self.set_mat(|m| m.emissive = v); Task::none() }
+            Message::MatSpecular(v) => { self.set_mat(|m| m.specular = v); Task::none() }
+            Message::MatReflectionGate(v) => { self.set_mat(|m| m.reflection_gate = v); Task::none() }
+            Message::MatNewClicked => {
+                // 🟢 MATS v2: „+ New Slot" — neues Material an die Bibliothek
+                // anhängen und auswählen (Design wie die Slot-Objekte).
+                let s = &mut self.scene.state;
+                let idx = s.mats.len();
+                s.mats.push(crate::app_state::MaterialDef::default_grey());
+                s.mats[idx].name = format!("Material {}", idx);
+                s.current_selected_material = idx;
+                Task::none()
+            }
+            Message::SlotMatAssign(slot, mat) => {
+                let s = &mut self.scene.state;
+                if slot < s.slot_mat_assign.len() {
+                    s.slot_mat_assign[slot] = mat.min(s.mats.len().saturating_sub(1));
+                }
+                Task::none()
+            }
+            Message::SdfMatAssign(grid, mat) => {
+                let s = &mut self.scene.state;
+                if grid < s.sdf_mat_assign.len() {
+                    s.sdf_mat_assign[grid] = mat.min(s.mats.len().saturating_sub(1));
+                }
+                Task::none()
+            }
+            Message::SdfReflectionGate(v) => {
+                self.scene.state.sdf_reflection_gate = v;
+                Task::none()
+            }
+            Message::MatSaveClicked => {
+                let text = self.scene.state.materials_to_text();
+                Task::perform(async move {
+                    let path = rfd::AsyncFileDialog::new()
+                        .add_filter("Material Bibliothek", &["mats"])
+                        .set_file_name("materials.mats")
+                        .save_file()
+                        .await;
+                    if let Some(handle) = path {
+                        let _ = handle.write(text.as_bytes()).await;
+                    }
+                }, |()| Message::GpuAdapterReady)
+            }
+            Message::MatLoadClicked => Task::perform(
+                async {
+                    if let Some(handle) = rfd::AsyncFileDialog::new()
+                        .add_filter("Material Bibliothek", &["mats"])
+                        .pick_file()
+                        .await
+                    {
+                        let name = handle.file_name();
+                        let text = String::from_utf8_lossy(&handle.read().await).to_string();
+                        Some((name, text))
+                    } else {
+                        None
+                    }
+                },
+                Message::MatFilePicked,
+            ),
+            Message::MatFilePicked(file) => {
+                if let Some((_name, text)) = file {
+                    // Load: Text nicht leer → Bibliothek ersetzen.
+                    if !text.is_empty() {
+                        self.scene.state.materials_from_text(&text);
+                    }
+                }
+                Task::none()
+            }
         }
+    }
+
+    fn set_mat(&mut self, f: impl FnOnce(&mut crate::app_state::MaterialDef)) {
+        let s = &mut self.scene.state;
+        let i = s.current_selected_material.min(s.mats.len().saturating_sub(1));
+        f(&mut s.mats[i]);
     }
 
     fn set_slot(&mut self, f: impl FnOnce(&mut ApplicationState, usize)) {
@@ -1245,35 +1350,98 @@ impl IcedSdf {
     }
 
     fn mat_tab(&self, open: &[bool], s: &ApplicationState) -> iced::Element<'_, Message> {
-        let sel = s.current_selected_slot.min(s.slot_roughness.len().saturating_sub(1));
+        let mat_sel = s.current_selected_material.min(s.mats.len().saturating_sub(1));
+        let mat = &s.mats[mat_sel];
         column![
-            self.section("Material Slot"),
-            self.slot_selector(sel, s.slot_roughness.len()),
-            text(format!(
-                "Slot {} — {}",
-                sel + 1,
-                slot_type_name(s.slot_types[sel])
-            ))
-            .color(MUTED)
-            .size(10),
-            self.acc("PBR Parameters", 0, open[0], Tab::Mat, vec![
-                self.slider_row("Roughness", s.slot_roughness[sel], 0.01..=1.0, 0.01, 2, Message::SlotRoughness),
-                self.slider_row("Metallic", s.slot_metallic[sel], 0.0..=1.0, 0.01, 2, Message::SlotMetallic),
-                self.slider_row("Emissive", s.slot_emissive[sel], 0.0..=10.0, 0.1, 2, Message::SlotEmissive),
-                self.slider_row("Specular", s.slot_specular[sel], 0.0..=1.0, 0.01, 2, Message::SlotSpecular),
+            self.section("Material Library"),
+            self.mat_selector(mat_sel, s.mats.len()),
+            row![
+                button(text("+ New").color(TEXT).size(10))
+                    .padding([4, 8])
+                    .style(button::secondary)
+                    .on_press(Message::MatNewClicked),
+                button(text("Save…").color(TEXT).size(10))
+                    .padding([4, 8])
+                    .style(button::secondary)
+                    .on_press(Message::MatSaveClicked),
+                button(text("Load…").color(TEXT).size(10))
+                    .padding([4, 8])
+                    .style(button::secondary)
+                    .on_press(Message::MatLoadClicked),
+            ]
+            .spacing(4),
+            text(format!("Material {} — {}", mat_sel, mat.name))
+                .color(MUTED)
+                .size(10),
+            self.acc("Material Parameters", 0, open[0], Tab::Mat, vec![
+                self.slider_row("Albedo R", mat.r, 0.0..=1.0, 0.01, 2, Message::MatR),
+                self.slider_row("Albedo G", mat.g, 0.0..=1.0, 0.01, 2, Message::MatG),
+                self.slider_row("Albedo B", mat.b, 0.0..=1.0, 0.01, 2, Message::MatB),
+                self.slider_row("Roughness", mat.roughness, 0.01..=1.0, 0.01, 2, Message::MatRoughness),
+                self.slider_row("Metallic", mat.metallic, 0.0..=1.0, 0.01, 2, Message::MatMetallic),
+                self.slider_row("Emissive", mat.emissive, 0.0..=10.0, 0.1, 2, Message::MatEmissive),
+                self.slider_row("Specular", mat.specular, 0.0..=1.0, 0.01, 2, Message::MatSpecular),
+                self.slider_row("Reflection Gate", mat.reflection_gate, 0.0..=1.0, 0.01, 2, Message::MatReflectionGate),
             ]),
-            self.acc("Global Reflections", 1, open[1], Tab::Mat, vec![
+            self.acc("Assignments (mat_id)", 1, open[1], Tab::Mat, vec![
+                text("Arch: Floor=1 Ceiling=2 Pillars=3 WallArches=4 Decor=5 (Default; Slot 6+i; Grid 21+i — Zuweisung in Obj/SDF-Tabs)")
+                    .color(MUTED)
+                    .size(9)
+                    .boxed(),
+                self.slider_row("SDF Reflection Gate", s.sdf_reflection_gate, 0.0..=1.0, 0.01, 2, Message::SdfReflectionGate),
+            ]),
+            self.acc("Global Reflections", 2, open[2], Tab::Mat, vec![
                 self.slider_row("Reflection Max Steps", s.reflection_max_steps as f32, 8.0..=64.0, 1.0, 0, Message::ReflectionMaxSteps),
-                self.slider_row("Roughness Gate", s.reflection_roughness_gate, 0.05..=1.0, 0.01, 2, Message::ReflectionRoughnessGate),
+                self.slider_row("Roughness Gate (global)", s.reflection_roughness_gate, 0.05..=1.0, 0.01, 2, Message::ReflectionRoughnessGate),
                 self.slider_row("Fresnel Strength", s.fresnel_strength_factor, 0.0..=1.0, 0.01, 2, Message::FresnelStrengthFactor),
-            ]),
-            self.acc("Material Physics", 2, open[2], Tab::Mat, vec![
-                text("Pillar PBR (ID 1)").color(MUTED).size(10).boxed(),
-                self.slider_row("Pillar Roughness", s.pillar_roughness, 0.0..=1.0, 0.01, 2, Message::PillarRoughness),
             ]),
         ]
         .spacing(8)
         .boxed()
+    }
+
+    fn mat_selector(&self, selected: usize, count: usize) -> iced::Element<'_, Message> {
+        let mut r = row![].spacing(4);
+        for i in 0..count {
+            let b = button(text(format!("{}", i)).size(10))
+                .padding([4, 8])
+                .style(if i == selected {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::MatSelected(i));
+            r = r.push(b);
+        }
+        r.boxed()
+    }
+
+    /// 🟢 MATS v2: Dropdown zur Material-Zuweisung — Kopf-Button zeigt den
+    /// Namen des aktuellen Materials, darunter Nummern-Buttons zur Auswahl
+    /// (konsistent mit der Slot-Selector-Optik der Obj-/SDF-Tabs).
+    fn mat_dropdown(&self, current: usize, on_pick: impl Fn(usize) -> Message + Copy) -> iced::Element<'_, Message> {
+        let n = self.scene.state.mats.len();
+        let cur = current.min(n.saturating_sub(1));
+        let cur_name = self.scene.state.mats[cur].name.clone();
+        let head = container(
+            column![
+                text(format!("▾ {}", cur_name)).color(TEXT).size(10),
+                row![].spacing(2).push({
+                    let mut r = row![].spacing(2);
+                    for i in 0..n {
+                        let b = button(text(format!("{}", i)).size(9))
+                            .padding([3, 6])
+                            .style(if i == cur { button::primary } else { button::text })
+                            .on_press(on_pick(i));
+                        r = r.push(b);
+                    }
+                    r
+                }),
+            ]
+            .spacing(2),
+        )
+        .padding([4, 0]);
+        head.boxed()
     }
 
     fn obj_tab(&self, open: &[bool], s: &ApplicationState) -> iced::Element<'_, Message> {
@@ -1301,8 +1469,19 @@ impl IcedSdf {
                 self.slider_row("Rot Y", s.slot_rot_y[sel], 0.0..=6.283, 0.01, 2, Message::SlotRotY),
                 self.slider_row("Rot Z", s.slot_rot_z[sel], 0.0..=6.283, 0.01, 2, Message::SlotRotZ),
             ]),
-            self.acc("Mesh Backing", 3, open[3], Tab::Obj, vec![
-                self.slider_row("Mesh Scale Factor", s.mesh_scale_factor, 0.1..=1.0, 0.01, 2, Message::MeshScaleFactor),
+            self.acc("Material", 3, open[3], Tab::Obj, vec![
+                text(format!(
+                    "Objekt {} ({}) → Material",
+                    sel + 1,
+                    slot_type_name(s.slot_types[sel])
+                ))
+                .color(MUTED)
+                .size(10)
+                .boxed(),
+                self.mat_dropdown(
+                    *s.slot_mat_assign.get(sel).unwrap_or(&(6 + sel)),
+                    move |m| Message::SlotMatAssign(sel, m),
+                ),
             ]),
         ]
         .spacing(8)
@@ -1349,13 +1528,15 @@ impl IcedSdf {
                 self.info_row("Grid Res", "64".into()),
             ]),
             self.acc("Material (Albedo + PBR)", 3, open[3], Tab::Sdf, vec![
-                self.slider_row("Albedo R", s.sdf_r[sel], 0.0..=1.0, 0.01, 2, Message::SdfR),
-                self.slider_row("Albedo G", s.sdf_g[sel], 0.0..=1.0, 0.01, 2, Message::SdfG),
-                self.slider_row("Albedo B", s.sdf_b[sel], 0.0..=1.0, 0.01, 2, Message::SdfB),
-                self.slider_row("Roughness", s.sdf_roughness[sel], 0.01..=1.0, 0.01, 2, Message::SdfRoughness),
-                self.slider_row("Metallic", s.sdf_metallic[sel], 0.0..=1.0, 0.01, 2, Message::SdfMetallic),
-                self.slider_row("Emissive", s.sdf_emissive[sel], 0.0..=10.0, 0.1, 2, Message::SdfEmissive),
-                self.slider_row("Specular", s.sdf_specular[sel], 0.1..=1.0, 0.01, 2, Message::SdfSpecular),
+                text("Zuweisung (Dropdown) — PBR kommt aus dem Material:")
+                    .color(MUTED)
+                    .size(10)
+                    .boxed(),
+                self.mat_dropdown(
+                    *s.sdf_mat_assign.get(sel).unwrap_or(&(21 + sel)),
+                    move |m| Message::SdfMatAssign(sel, m),
+                ),
+                self.slider_row("Reflection Gate (Grid)", s.sdf_reflection_gate, 0.0..=1.0, 0.01, 2, Message::SdfReflectionGate),
             ]),
             self.acc("Global Settings", 4, open[4], Tab::Sdf, vec![
                 self.slider_row("Mesh Scale Factor", s.mesh_scale_factor, 0.1..=1.0, 0.01, 2, Message::MeshScaleFactor),

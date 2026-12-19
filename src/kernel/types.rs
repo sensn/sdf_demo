@@ -194,6 +194,29 @@ pub struct ArchParams<F: Float> {
     pub decor_freq: F,    // war arch[6]
     pub decor_depth: F,   // war arch[7]
     pub decor_thick: F,   // war arch[8]
+    // 🟢 MATS v2: Arch-Materialien (Assignments im Host gepackt, 5 Komponenten
+    // Floor/Ceiling/Pillars/WallArches/Decor × 12 floats — Layout identisch
+    // zur MATS-Tabelle: r,g,b,rough,metal,emiss,spec,gate,glow_r,glow_g,glow_b).
+    pub floor_mat_r: F, pub floor_mat_g: F, pub floor_mat_b: F,
+    pub floor_mat_rough: F, pub floor_mat_metal: F, pub floor_mat_emiss: F,
+    pub floor_mat_spec: F, pub floor_mat_gate: F,
+    pub floor_mat_glow_r: F, pub floor_mat_glow_g: F, pub floor_mat_glow_b: F,
+    pub ceil_mat_r: F, pub ceil_mat_g: F, pub ceil_mat_b: F,
+    pub ceil_mat_rough: F, pub ceil_mat_metal: F, pub ceil_mat_emiss: F,
+    pub ceil_mat_spec: F, pub ceil_mat_gate: F,
+    pub ceil_mat_glow_r: F, pub ceil_mat_glow_g: F, pub ceil_mat_glow_b: F,
+    pub pillar_mat_r: F, pub pillar_mat_g: F, pub pillar_mat_b: F,
+    pub pillar_mat_rough: F, pub pillar_mat_metal: F, pub pillar_mat_emiss: F,
+    pub pillar_mat_spec: F, pub pillar_mat_gate: F,
+    pub pillar_mat_glow_r: F, pub pillar_mat_glow_g: F, pub pillar_mat_glow_b: F,
+    pub arch_mat_r: F, pub arch_mat_g: F, pub arch_mat_b: F,
+    pub arch_mat_rough: F, pub arch_mat_metal: F, pub arch_mat_emiss: F,
+    pub arch_mat_spec: F, pub arch_mat_gate: F,
+    pub arch_mat_glow_r: F, pub arch_mat_glow_g: F, pub arch_mat_glow_b: F,
+    pub decor_mat_r: F, pub decor_mat_g: F, pub decor_mat_b: F,
+    pub decor_mat_rough: F, pub decor_mat_metal: F, pub decor_mat_emiss: F,
+    pub decor_mat_spec: F, pub decor_mat_gate: F,
+    pub decor_mat_glow_r: F, pub decor_mat_glow_g: F, pub decor_mat_glow_b: F,
 }
 
 /// Unendliche Raumfaltung (ersetzt Tensor 6 / fold_data()[4]).
@@ -231,6 +254,13 @@ pub struct RenderSettings<F: Float> {
     // Header des Objekt-Tensors (statue_metallic/sdf_grid_size/statue_center
     // entfallen hier).
     pub bounding_sphere_radius_offset: F, // Proximity-Schranke (default 0.1)
+    // 🟢 MATERIAL_ID_FEATURE: Reflektions-Gate für SDF-Grid-Objekte (mat_id 21..24).
+    // (Arch/Slots tragen ihr Gate in der MATS-Tabelle; hier nur der Grid-Fallback,
+    // damit der Grid-Pfad ohne MATS-Lookup funktioniert.)
+    pub sdf_reflection_gate: F,
+    // 🟢 MATS v2: 15 Slot→Material-Assignments (mat_id pro Slot; der Slot-Loop
+    // im Kernel setzt damit die Material-Mix-Quelle und die Hit-mat_id).
+    pub slot_mat_ids: [u32; 15],
 }
 
 

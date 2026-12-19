@@ -5,9 +5,9 @@ use cubecl::frontend::CubeType;
 use cubecl::prelude::*;
 
 use super::pbr::cook_torrance_light;
-use super::scene::{scene_sdf, scene_sdf_normal};
+use super::scene::{scene_sdf_normal, scene_sdf_dist_id, lookup_scene_material, accumulate_glow, material_gate, arch_material, arch_glow, mats_stride};
 use super::statue_grid::{
-    calculate_normal, objects_min_bound_distance, scene_map_with_material, sdf_object_pbr,
+    calculate_normal, objects_min_bound_distance, scene_map_with_material,
 };
 use super::types::{ArchParams, EnvSettings, FoldParams, RenderSettings, Vec3};
 
@@ -24,6 +24,7 @@ pub fn trace_reflection<F: Float>(
     arch: ArchParams<F>,
     fold: FoldParams<F>,
     objects: &Tensor<F>,
+    mats: &Tensor<F>,
     bound_offset: F,
     bg_color: Vec3<F>,
     max_dist: F,
@@ -39,17 +40,10 @@ pub fn trace_reflection<F: Float>(
     let mut hit_mat_source = u32::new(0);
     let mut hit_mat_id = F::new(0.0);
 
-    let mut hit_r = bg_color.x;
-    let mut hit_g = bg_color.y;
-    let mut hit_b = bg_color.z;
-    let mut hit_rough = F::new(0.5);
-    let mut hit_metal = F::new(0.0);
-    let mut hit_emiss = F::new(0.0);
-    let mut hit_spec = F::new(0.5);
-
-    let mut glow_r = F::new(0.0);
-    let mut glow_g = F::new(0.0);
-    let mut glow_b = F::new(0.0);
+    // 🟢 MATS v2: Glow über MATS (Slots/Grid) und ArchParams (Arch).
+    let mut glow_rgb = Vec3::<F>::new(F::new(0.0), F::new(0.0), F::new(0.0));
+    // 🟢 MATS v2: Grenze der Bibliothek (Elemente) für sichere MATS-Reads.
+    let mats_len = mats.len();
 
     loop {
         if i >= reflection_max_steps {
@@ -57,11 +51,14 @@ pub fn trace_reflection<F: Float>(
         }
         let p = ro.clone().add(rd.clone().scale(t));
 
-        let sdf_res = scene_sdf::<F>(
+        // 🟢 MATS v2: dist_id liefert (d, mat_id) des nächsten Objekts —
+        // Slot-mat_ids kommen aus render.slot_mat_ids (GUI-Zuweisung).
+        let step_hit = scene_sdf_dist_id::<F>(
             p.clone(), time, blend_factor, active_slots,
-            slots, materials, rotations, arch.clone(), fold.clone(),
+            slots, rotations, arch.clone(), fold.clone(), render.slot_mat_ids,
         );
-        let mut d = sdf_res.d;
+        let mut d = step_hit.d;
+        let mut step_mat_id = step_hit.mat_id;
         let mut step_source = u32::new(1);
 
         // Guard 3D voxel grid lookup with cheap bounding sphere check
@@ -76,42 +73,32 @@ pub fn trace_reflection<F: Float>(
                 d = plan_res.d;
                 step_source = select(plan_res.mat_id > F::new(1.5), u32::new(3), u32::new(2));
                 hit_mat_id = plan_res.mat_id;
+                step_mat_id = plan_res.mat_id;
             }
         }
 
-        if step_source == u32::new(1) && sdf_res.emissive > F::new(0.0) {
-            let glow_kernel = F::new(0.01) / (d + F::new(0.02));
-            glow_r += glow_kernel * sdf_res.emissive * sdf_res.r;
-            glow_g += glow_kernel * sdf_res.emissive * sdf_res.g;
-            glow_b += glow_kernel * sdf_res.emissive * sdf_res.b;
+        // 🟢 MATS v2: Glow — Slot/Grid über MATS (mats_len-Grenze), Arch aus
+        // ArchParams. (Feldweise Addition — Vec3-Assign im Expand-Context verboten.)
+        let arch_lo = step_mat_id >= F::new(0.5);
+        let arch_hi = step_mat_id < F::new(5.5);
+        let is_arch_hit = arch_lo && arch_hi;
+        if is_arch_hit {
+            let arch_mat = arch_glow::<F>(arch.clone(), step_mat_id);
+            let kernel = F::new(0.01) / (d + F::new(0.02));
+            glow_rgb.x += kernel * arch_mat.x;
+            glow_rgb.y += kernel * arch_mat.y;
+            glow_rgb.z += kernel * arch_mat.z;
+        } else {
+            let glow_add = accumulate_glow::<F>(mats, step_mat_id, d, mats_len);
+            glow_rgb.x += glow_add.x;
+            glow_rgb.y += glow_add.y;
+            glow_rgb.z += glow_add.z;
         }
 
         if !(d >= F::new(0.002)) {
             hit_dist = t;
             hit_mat_source = step_source;
-            if step_source == u32::new(1) {
-                hit_r = sdf_res.r;
-                hit_g = sdf_res.g;
-                hit_b = sdf_res.b;
-                hit_rough = sdf_res.roughness;
-                hit_metal = sdf_res.metallic;
-                hit_emiss = sdf_res.emissive;
-                hit_spec = sdf_res.specular;
-            } else if step_source == u32::new(3) {
-                let pbr = sdf_object_pbr::<F>(objects, hit_mat_id);
-                hit_r = pbr.r;
-                hit_g = pbr.g;
-                hit_b = pbr.b;
-                hit_rough = pbr.roughness;
-                hit_metal = pbr.metallic;
-                hit_emiss = pbr.emissive;
-                hit_spec = pbr.specular;
-            } else {
-                hit_r = F::new(0.55);
-                hit_g = F::new(0.52);
-                hit_b = F::new(0.50);
-                hit_rough = render.pillar_roughness;
-            }
+            hit_mat_id = step_mat_id;
             break;
         }
 
@@ -128,6 +115,40 @@ pub fn trace_reflection<F: Float>(
 
     if hit_dist < max_dist {
         let p = ro.add(rd.clone().scale(hit_dist));
+
+        // 🟢 MATS v2: Material am Treffer — Arch aus ArchParams, sonst MATS
+        // (feldweise Zuweisung — If-Else-Struct-Assign ist expand-unsafe).
+        let h_arch_lo = hit_mat_id >= F::new(0.5);
+        let h_arch_hi = hit_mat_id < F::new(5.5);
+        let is_arch_hit = h_arch_lo && h_arch_hi;
+
+        let mut hit_r = bg_color.x;
+        let mut hit_g = bg_color.y;
+        let mut hit_b = bg_color.z;
+        let mut hit_rough = F::new(0.5);
+        let mut hit_metal = F::new(0.0);
+        let mut hit_emiss = F::new(0.0);
+        let mut hit_spec = F::new(0.5);
+
+        if is_arch_hit {
+            let m = arch_material::<F>(arch.clone(), hit_mat_id);
+            hit_r = m.r;
+            hit_g = m.g;
+            hit_b = m.b;
+            hit_rough = m.roughness;
+            hit_metal = m.metallic;
+            hit_emiss = m.emissive;
+            hit_spec = m.specular;
+        } else {
+            let m = lookup_scene_material::<F>(mats, hit_mat_id, mats_len);
+            hit_r = m.r;
+            hit_g = m.g;
+            hit_b = m.b;
+            hit_rough = m.roughness;
+            hit_metal = m.metallic;
+            hit_emiss = m.emissive;
+            hit_spec = m.specular;
+        }
 
         // Compute ONLY the normal for the surface actually hit (saves 4–6 SDF evaluations!)
         let mut n_x = F::new(0.0);
@@ -205,9 +226,9 @@ pub fn trace_reflection<F: Float>(
         out_b = light_b + env.ambient_strength * hit_b + hit_emiss * hit_b;
     }
 
-    out_r += glow_r;
-    out_g += glow_g;
-    out_b += glow_b;
+    out_r += glow_rgb.x;
+    out_g += glow_rgb.y;
+    out_b += glow_rgb.z;
 
     Vec3::<F>::new(out_r, out_g, out_b)
 }

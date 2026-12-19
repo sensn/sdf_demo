@@ -34,7 +34,7 @@ pub use types::{
     ArchParamsLaunch, SdfResult, Vec2, Vec3,
 };
 pub use objects::{evaluate_dynamic_crystal, evaluate_dynamic_gyroid, evaluate_dynamic_torus};
-pub use scene::{scene_sdf, scene_sdf_normal, scene_sdf_normal_offsets};
+pub use scene::{scene_sdf, scene_sdf_normal, scene_sdf_normal_offsets, scene_sdf_dist_id, scene_sdf_id, lookup_scene_material, accumulate_glow, material_gate, arch_material, arch_gate, arch_glow, mats_stride, SceneHit};
 pub use statue_grid::{calculate_normal, sample_sdf_grid, scene_map_with_material};
 pub use fog::integrate_volumetric_fog;
 pub use reflection::trace_reflection;

@@ -16,8 +16,8 @@ pub fn calculate_soft_shadow<F: Float>(
     blend_factor: F,
     active_slots: u32,
     slots: &Tensor<F>,
-    materials: &Tensor<F>,
     rotations: &Tensor<F>,
+    mats: &Tensor<F>,
     arch: ArchParams<F>,
     fold: FoldParams<F>,
     objects: &Tensor<F>,
@@ -37,6 +37,8 @@ pub fn calculate_soft_shadow<F: Float>(
         let p = ro.clone().add(rd.clone().scale(t));
         
         // Distance-only SDF (skips all 8 PBR channel reads & weighted blending!)
+        // 🟢 MATERIAL_ID_FEATURE: mats-Param (ABI-Konsistenz; Distanz braucht
+        // keine Materialien — scene_sdf_dist bleibt dist-only).
         let mut h = scene_sdf_dist::<F>(
             p.clone(), time, blend_factor, active_slots,
             slots, rotations,

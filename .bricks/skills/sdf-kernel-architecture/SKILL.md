@@ -1,343 +1,148 @@
 ---
 name: sdf-kernel-architecture
-description: Describes the complete CPU/GPU architecture of the SDF demo (CubeCL kernel, wgpu pipeline, ApplicationState packing, render loop) enabling agents to add new kernel features, host parameters, and wire them end-to-end.
+description: Describes the complete CPU/GPU architecture of the SDF demo (CubeCL kernel, wgpu pipeline, ApplicationState packing, render loop, MATS material system) enabling agents to add new kernel features, host parameters, and wire them end-to-end. Links into KERNEL_ARCHITECTURE_GUIDE.md for in-depth implementation details and carries a self-update rule after kernel changes.
 ---
 
-# SDF Demo Kernel Architecture — Agent Reference
+# SDF Kernel Architecture — Agent Skill
 
-This skill documents the full **host↔GPU data flow**, **kernel module structure**, **tensor ABI**, and **render loop** so a coding agent can **add new shader features, host-side parameters, buffers, and GUI controls** correctly and safely.
+**Master reference:** `KERNEL_ARCHITECTURE_GUIDE.md` (repo root). This skill is a
+compact map; the guide holds the details. Paragraph references like (G §5.2)
+point into that file.
 
----
-
-## 1. Big Picture
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                         MAIN THREAD (wgpui)                        │
-│  SurfaceExample ── GuiState ── ApplicationState (Arc<Mutex<…>>)    │
-└──────────────────────────┬──────────────────────────────────────────┘
-                           │ Arc<Mutex<ApplicationState>>
-                           ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                      RENDER THREAD (std::thread)                   │
-│  run_render_loop()                                                 │
-│   ├─ input_manager.update_camera_movement(&mut state, dt)         │
-│   ├─ pipeline.write_state_buffers(&state)  ──► GPU buffers         │
-│   ├─ pipeline.launch_kernel(…)              ──► CubeCL dispatch    │
-│   └─ surface.present()                                             │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-**Key principle:** All mutable render parameters live in **one flat `ApplicationState` struct**. The render thread snapshots it under the mutex, writes GPU buffers, then releases the lock before the expensive GPU dispatch.
+**Golden rule (G §18):** After ANY change to `src/kernel/`, `src/app_state.rs`,
+`src/gpu_iced.rs`, or `src/shader_program.rs` — update the affected paragraphs of
+KERNEL_ARCHITECTURE_GUIDE.md (§3 inventory, §5 ABI tables incl. §5.6 MATS, header
+"Stand:" line) and this skill if paragraph numbers or core facts moved. Do this
+as the last step of your task, unprompted. Material-system specifics:
+MATERIAL_ID_FEATURE.md.
 
 ---
 
-## 2. ApplicationState — The Single Source of Truth
+## 1. Stack in one paragraph
 
-`src/app_state.rs` — a flat `pub` struct with **every** tunable parameter.
+Rust `#[cube]`-annotated functions → CubeCL codegen → WGSL → wgpu compute on the
+user's GPU (Vulkan / BrowserWebGPU). One entry point kernel
+(`raymarch_sdf_kernel`, G §6) plus ~25 device helper functions (G §3). Host side:
+`ApplicationState` (flat struct, G §12.1) → packing methods → wgpu buffers →
+CubeCL launch (G §12.2). Rendering into an iced app via `shader::Primitive`
+(G §13). All numbers below were verified against commit `c9b39ec2`.
 
-### Categories
-| Prefix | Domain | Example |
-|---|---|---|
-| `cam_*` | Camera position/yaw/pitch | `cam_x`, `cam_yaw` |
-| `w_pressed`…`e_pressed` | Input flags | |
-| `light_*`, `ambient_*`, `fog_*` | Environment (Tensor 4) | `key_light_x`, `fog_density` |
-| `pillar_*`, `room_*`, `arch_*`, `decor_*` | Architecture (Tensor 5) | `pillar_dist`, `arch_radius` |
-| `cell_size`, `fold_speed`, `pillar_spacing`, `pillar_height` | Fold (Tensor 6) | |
-| `slot_*` (8 vectors) | Dynamic objects (Crystal/Gyroid/Torus) | `slot_types`, `slot_offsets_x`, `slot_roughness`… |
-| `sdf_*` (14 vectors) | **NEW** SDF grid objects | `sdf_paths`, `sdf_center_x`, `sdf_metallic`… |
-| `reflection_*`, `pillar_roughness` | Material/Reflection | |
-| `mesh_scale_factor`, `bounding_sphere_radius_offset` | Global bake/settings | |
+## 2. File map (G §2)
 
-### Packing Methods (CPU → GPU Registers)
-Each `*_launch()` method returns a **CubeLaunch** struct matching the kernel’s `paramsN` layout.
-
-| Method | Kernel Params | Returns |
-|---|---|---|
-| `camera_launch()` | `params5` (camera) | `CameraSettingsLaunch<GpuFloat>` |
-| `env_launch()` | `params4` (env/lights/fog/AO/shadow) | `EnvSettingsLaunch<GpuFloat>` |
-| `arch_launch()` | `params?` (architecture) | `ArchParamsLaunch<GpuFloat>` |
-| `fold_launch()` | `params?` (fold) | `FoldParamsLaunch<GpuFloat>` |
-| `render_launch(time, w, h)` | `params3` (meta + modes + per-frame) | `RenderSettingsLaunch<GpuFloat>` |
-| `scene_data()` | **Mega-Scene Tensor** (slots/materials/rotations) | `Vec<GpuFloat>` (1500 f32) |
-| `sdf_objects_data()` | **SDF-Object Tensor** (N headers + N grids) | `Vec<GpuFloat>` (~1 M f32) |
-
-**Alignment rules** (WebGPU std140 / CubeCL `CubeLaunch`):
-- Every `vec3` → `GpuVec3 { x, y, z, _pad }` (16 bytes).
-- Struct fields ordered **exactly** as in `kernel/types.rs` launch structs.
-- `GpuFloat = f32` (centralized in `gpu.rs` for future `f16` switch).
-
----
-
-## 3. GPU Pipeline (`src/gpu.rs`)
-
-### Constants (tensor layout)
-```rust
-pub const MAX_SLOTS: usize = 100;
-pub const SLOTS_COUNT: usize = MAX_SLOTS * 8;        // 800
-pub const MATERIALS_COUNT: usize = MAX_SLOTS * 4;    // 400
-pub const ROTATIONS_COUNT: usize = MAX_SLOTS * 3;    // 300
-pub const TOTAL_BUFFER_SIZE: usize = 1500;           // scene buffer
-
-pub const MAX_SDF_OBJECTS: usize = 4;
-pub const SDF_HEADER_STRIDE: usize = 24;
-pub const SDF_GRID_RES: usize = 64;
-pub const SDF_GRID_COUNT: usize = 64*64*64;        // 262144
-pub const SDF_OBJECTS_FLOATS: usize = MAX_SDF_OBJECTS*SDF_HEADER_STRIDE + MAX_SDF_OBJECTS*SDF_GRID_COUNT; // 1_048_672
-```
-
-### Handles
-```rust
-pub struct GpuPipeline {
-    pub scene_handle: Handle,         // 1500 f32
-    pub sdf_objects_handle: Handle,   // 1_048_672 f32
-    pub output_handle: Handle,        // render target
-    pub bind_group: Option<BindGroup>, // blit pipeline
-    …
-}
-```
-
-### Initialization
-```rust
-let scene_handle = client.empty(TOTAL_SCENE_BYTES);       // 6 KB
-let sdf_objects_handle = client.empty(SDF_OBJECTS_BYTES); // ~4 MB
-```
-
-### Per-Frame Write (`write_state_buffers`)
-```rust
-fn write_state_buffers(&self, s: &ApplicationState) {
-    let packed_scene = s.scene_data();        // 1500 f32
-    queue.write_buffer(&self.scene_handle, 0, bytemuck::cast_slice(&packed_scene));
-
-    let packed_objects = s.sdf_objects_data(); // 1 M f32
-    queue.write_buffer(&self.sdf_objects_handle, 0, bytemuck::cast_slice(&packed_objects));
-}
-```
-
-### Kernel Launch (`launch_kernel`)
-```rust
-let scene_arg = TensorArg::from_raw_parts(scene_handle, [TOTAL_SCENE_FLOATS], [1]);
-let objects_arg = TensorArg::from_raw_parts(sdf_objects_handle, [SDF_OBJECTS_FLOATS], [1]);
-
-raymarch_sdf_kernel::launch::<GpuFloat>(
-    &client, cube_count, cube_dim,
-    output_arg, scene_arg, objects_arg,
-    s.camera_launch(), s.env_launch(), s.arch_launch(), s.fold_launch(),
-    s.render_launch(time, dw, dh),
-);
-```
-**Two tensor arguments** → kernel signature `raymarch_sdf_kernel(output, scene, objects, camera, env, arch, fold, render)`.
-
----
-
-## 4. Kernel Module Structure (`src/kernel/`)
-
-| File | Responsibility |
+| Path | Role |
 |---|---|
-| `types.rs` | `Vec3/Vec2/SdfResult/GpuVec3`, `smin/smin_material`, **all Launch structs** (ABI) |
-| `objects.rs` | Dynamic primitives: `evaluate_dynamic_crystal/gyroid/torus` |
-| `scene.rs` | `scene_sdf` (slots + temple architecture), `scene_sdf_normal` |
-| `statue_grid.rs` | **SDF-Object Tensor**: `sample_sdf_grid`, `scene_map_with_material`, `sdf_object_pbr`, `calculate_normal` |
-| `fog.rs` | `integrate_volumetric_fog` |
-| `reflection.rs` | `trace_reflection` (1-bounce) |
-| `shadows.rs` | `calculate_soft_shadow` |
-| `ao.rs` | `calculate_ao` |
-| `pbr.rs` | Cook-Torrance (`fresnel_schlick`, `d_ggx`, `g_smith`, `cook_torrance_light`, `aces_tonemap`) |
-| `main_kernel.rs` | `raymarch_sdf_kernel` — per-pixel entry point |
-| `mod.rs` | Re-exports everything |
+| `src/kernel/types.rs` | `Vec3`/`SdfResult`/`smin` + **all Launch structs (ABI)** |
+| `src/kernel/scene.rs` | `scene_sdf` (slots+arch+PBR), `scene_sdf_dist`, `scene_sdf_dist_id` (mat_id), `scene_sdf_normal(_offsets)`, `lookup_scene_material`, `accumulate_glow`, `blend` |
+| `src/kernel/objects.rs` | 3 dynamic primitives: crystal (1), gyroid (2), torus (3) |
+| `src/kernel/statue_grid.rs` | SDF grid-object tensor: trilinear sampling, sphere-bound guard, PBR, normals |
+| `src/kernel/shadows.rs` / `ao.rs` / `fog.rs` | soft shadow (24 steps) / AO (GUI iterations) / Beer-Lambert fog |
+| `src/kernel/pbr.rs` | Cook-Torrance + ACES (f16-safe clamps) |
+| `src/kernel/reflection.rs` | 1-bounce reflection march |
+| `src/kernel/main_kernel.rs` | `raymarch_sdf_kernel` entry point |
+| `src/kernel/blur.rs` | INACTIVE experiment (cubek::tile API) — not linked in mod.rs |
+| `src/app_state.rs` | state + `*_data()`/`*_launch()` packing |
+| `src/gpu_iced.rs` | pipeline, handles, launch config, `GpuFloat` |
+| `src/shader_program.rs` | iced primitive, **RENDER_SCALE** (currently 0.25) |
+| `src/bin/test_kernel_launch.rs` | headless GPU test (readback, non-black assert) |
 
-### Adding a New Kernel Feature (Checklist)
-1. **Host parameter** → add field to `ApplicationState`.
-2. **Packing** → extend the appropriate `*_launch()` method.
-3. **Launch struct** → add field in `kernel/types.rs` (match order, pad `vec3`).
-3b. If it’s a **buffer/texture** → add handle + constant in `gpu.rs`, write in `write_state_buffers`, add tensor arg in `launch_kernel`.
-4. **Kernel side** → add parameter to the relevant function signature, thread through callers.
-5. **Use in `main_kernel.rs`** or new helper module.
-6. **GUI** → add slider entity + subscription + sync + tab row (see GUI skill).
+## 3. Tensor ABI at a glance (G §5 for full layouts)
 
----
-
-## 5. Tensor ABI — The Contract
-
-### Mega-Scene Tensor (`scene` tensor, 1500 f32)
-```
-[0..800)       SLOTS:       100 × [type, size, pos_x, pos_y, pos_z, r, g, b]      (stride 8)
-[800..1200)    MATERIALS:   100 × [roughness, metallic, emissive, specular]         (stride 4)
-[1200..1500)   ROTATIONS:   100 × [rot_x, rot_y, rot_z]                             (stride 3)
-```
-Accessed in `scene.rs` via hard-coded offsets (`SLOTS_COUNT`, `MATERIALS_COUNT`).
-
-### SDF-Object Tensor (`objects` tensor, ~1 M f32)
-```
-[0..96)        HEADERS:  4 × 24 f32
-    per header (stride 24):
-      0  active (0/1)
-      1  res   (64.0)
-      2  size  (world extent)
-      3  pad
-      4  center_x  5 center_y  6 center_z  7 pad
-      8  rot_x  9 rot_y  10 rot_z  11 pad
-      12 r  13 g  14 b  15 roughness
-      16 metallic  17 emissive  18 specular  19..23 pad
-[96..96+262144)   GRID 0 (64³)
-[96+262144..)     GRID 1 …
-…
-```
-All grids have fixed resolution `SDF_GRID_RES = 64`.
-
-### Launch Structs (kernel/types.rs) — Must Match Exactly
-```rust
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
-pub struct RenderSettings<F: Float> {
-    pub time: F, pub width: u32, pub height: u32,
-    pub blend_factor: F, pub active_slots: u32,
-    pub shadow_mode: u32, pub enable_ao_mode: u32,
-    pub enable_key: u32, pub enable_fill: u32, pub enable_rim: u32,
-    pub reflection_max_steps: u32, pub reflection_roughness_gate: F,
-    pub fresnel_strength_factor: F, pub pillar_roughness: F,
-    pub bounding_sphere_radius_offset: F,
-}
-```
-**Any field added/removed/reordered here must be mirrored in `ApplicationState::render_launch()`**.
-
----
-
-## 6. Render Loop (`src/render_loop.rs`)
-
-```rust
-loop {
-    surface.wait_for_present();                    // frame pacing
-    let Some((view, (dw, dh))) = surface.back_view_with_size() else { sleep; continue };
-    if resized { pipeline.resize(dw, dh); }
-
-    let mut s = state.lock().unwrap();
-    input_manager.update_camera_movement(&mut s, dt);
-    pipeline.write_state_buffers(&s);              // upload both tensors
-    drop(s);                                       // release lock early!
-
-    let s_render = state.lock().unwrap();
-    pipeline.render_frame(&view, dw, dh, &s_render, time);
-    drop(s_render);
-
-    surface.present();
-    // FPS reporting…
-}
-```
-- **Double lock**: first for input+upload, second (short) for render params.
-- `pipeline.render_frame` calls `launch_kernel` + blit to surface.
-
----
-
-## 7. Input (`src/input.rs`)
-
-`InputManager` polls `evdev` (Linux) for keyboard/gamepad, updates `w_pressed`…`e_pressed` flags.  
-`update_camera_movement(&mut ApplicationState, dt)` applies WASD/QE + yaw/pitch.
-
----
-
-## 8. SDF Preprocessor (`src/sdf_preprocessor.rs`)
-
-- `load_obj_to_sdf(path, res, mesh_scale_factor)` → `Vec<f32>` (64³).
-- `save_sdf_cache / load_sdf_cache` — raw binary `.sdfcache` (magic `SDF3` + len + f32 data).
-- `load_or_bake_sdf(path, scale)` — cache or bake.
-- **NEW** `get_or_bake_grid(path, scale) -> Arc<Vec<f32>>` — process-wide `OnceLock<Mutex<HashMap<(String,u32), Arc<Vec<f32>>>>>` keyed by `(path, scale.to_bits())`. Multiple slots sharing the same OBJ reuse the same baked grid.
-
----
-
-## 9. Adding a Brand-New Feature — End-to-End Example
-
-> **Goal:** Add a “global color grade” (lift/gamma/gain) controlled by three sliders.
-
-### Step 1 — Host Parameter
-```rust
-// app_state.rs
-pub color_grade_lift: f32,
-pub color_grade_gamma: f32,
-pub color_grade_gain: f32,
-```
-Default in `Default::impl`: `1.0, 1.0, 1.0`.
-
-### Step 2 — Packing
-```rust
-// app_state.rs in render_launch()
-color_grade_lift: self.color_grade_lift as GpuFloat,
-color_grade_gamma: self.color_grade_gamma as GpuFloat,
-color_grade_gain: self.color_grade_gain as GpuFloat,
-```
-
-### Step 3 — Launch Struct
-```rust
-// kernel/types.rs
-pub struct RenderSettings<F: Float> {
-    // … existing fields …
-    pub color_grade_lift: F,
-    pub color_grade_gamma: F,
-    pub color_grade_gain: F,
-}
-```
-
-### Step 4 — Kernel Usage
-```rust
-// main_kernel.rs (inside pixel loop, after tonemap)
-let lift = render.color_grade_lift;
-let gamma = render.color_grade_gamma;
-let gain = render.color_grade_gain;
-let final_col = (col * gain + lift).powf(gamma); // simplified
-output[…] = final_col;
-```
-
-### Step 5 — GUI
-```rust
-// gui/mod.rs GuiState fields + new() + sync_sliders()
-// gui/tabs/env.rs (or new tab) add three slider_row calls
-```
-
-### Step 6 — Test
-`cargo check` → `cargo run --bin test_kernel_launch` → run app, tweak sliders.
-
----
-
-## 10. Common Pitfalls
-
-| Symptom | Cause | Fix |
+| Tensor | Size (elements) | Layout |
 |---|---|---|
-| Shader validation error / misaligned buffer | Launch struct field order ≠ `ApplicationState::*_launch()` | Keep them in **exact same order**; pad `vec3` with `_pad`. |
-| New slider does nothing | Missing `subscribe_slider` or `sync_one` | Add both in `GuiState::new()` and `sync_sliders()`. |
-| Per-slot slider shows stale value | `sync_sliders` reads wrong index | Use `current_selected_slot` / `current_selected_sdf_object` every frame. |
-| Kernel panics “index out of bounds” | Tensor size constant wrong | Update `gpu.rs` constants (`SDF_OBJECTS_FLOATS` etc.). |
-| File dialog freezes UI | Forgot `cx.spawn(async …).detach()` | Always spawn background task for `rfd`. |
-| `cargo check` OK but headless test fails | WGSL codegen error (e.g. unsupported op) | Run `cargo run --bin test_kernel_launch` to catch CubeCL compile errors. |
+| `output` (mut) | `w·h·3` | linear RGB, 3 floats/pixel |
+| `slots` | 800 | 100 × stride 8: `[type, size, ox, oy, oz, r, g, b]` (G §5.2) |
+| `materials` | 400 | 100 × stride 4 — **Legacy**, materialführend ist MATS (G §5.2) |
+| `rotations` | **900** | 100 × stride **9**: CPU-precomputed 3×3 inverse rotation matrix, row-major (G §5.3) — replaces 6 sin/cos per slot per evaluation with 9 FMAs |
+| `objects` | 1 048 672 | 4 headers × 24 f32 (`active,res,size,pad,center+pad,rotEuler+pad,PBR`) then 4 grids × 64³ ZYX (G §5.4) |
+| `mats` | **dynamic** (n×12) | 🟢 MATS v2: library `[r,g,b, rough,metal,emiss,spec, gate, glow_r,glow_g,glow_b, pad]`, glow_rgb = albedo·emissive CPU-packed; buffer grows with library (G §5.6, MATERIAL_ID_FEATURE.md) |
 
----
+**mat_id convention (MATS v2):** 0 = None/Shell · 1..5 = Arch defaults
+(Floor, Ceiling, Pillars, WallArches, Decor) — packed into **ArchParams**
+(5×12 floats, immediately visual) · 6..20 = slot objects, assignment via
+`RenderSettings.slot_mat_ids: [u32; 15]` · 21..24 = SDF grid objects
+(assignment via `sdf_mat_assign`, fallback: grid header + `sdf_reflection_gate`).
+Kernel helpers: `lookup_scene_material(mats, id, mats_len)` (hit PBR),
+`accumulate_glow(mats, id, d, mats_len)` (march glow),
+`material_gate(mats, id, mats_len)`, `arch_material/arch_gate/arch_glow`
+(ArchParams select chains), `scene_sdf_dist_id(p, …, slot_mat_ids)` →
+`Vec2{d, mat_id}`.
 
-## 11. File Map for Quick Navigation
+Launch structs live in `types.rs`; their field order IS the ABI — mirror exactly
+in `ApplicationState::*_launch()` (G §5.5). `vec3` params use `GpuVec3` with `_pad`.
 
-| Path | What to Touch For… |
-|---|---|
-| `src/app_state.rs` | New host parameters, packing methods |
-| `src/gpu.rs` | New buffers, tensor constants, `write_state_buffers`, `launch_kernel` |
-| `src/kernel/types.rs` | Launch structs (ABI), `GpuFloat` alias |
-| `src/kernel/main_kernel.rs` | Main pixel loop, wiring helpers |
-| `src/kernel/*.rs` | Feature modules (shadows, AO, fog, etc.) |
-| `src/render_loop.rs` | Frame pacing, double-lock pattern |
-| `src/input.rs` | Camera/keyboard handling |
-| `src/sdf_preprocessor.rs` | Mesh→SDF baking, cache |
-| `src/gui/mod.rs` | Slider entities, subscriptions, sync |
-| `src/gui/tabs/*.rs` | Tab UI, slider rows |
-| `src/gui/sidebar.rs` | TabBar, tab dispatch |
-| `src/gui/menubar.rs` | Native menus, actions |
-| `src/gui/widgets.rs` | Reusable row helpers |
+## 4. How a frame flows (G §6, §13)
 
----
+1. `SdfPrimitive::prepare` → `RENDER_SCALE` resize → `run_frame`.
+2. `write_state_buffers`: 4 `queue.write_buffer` calls (same wgpu queue as
+   CubeCL → ordering guaranteed).
+3. `launch_kernel`: grid 8×8 threads, **N = 4usize** pixels per thread
+   sequentially unrolled; CubeCount currently divides by VEC_N=2 (discrepancy,
+   see G §15.2). `GpuFloat = f32` (G §15.1 — f16 gives no speedup on this
+   backend: WGSL sin/cos/sqrt are f32-only, no v_pk codegen; f16 output also
+   breaks the u32 blit → black screen).
+4. Per pixel: camera ray → march ≤100 steps (`scene_sdf_dist_id` + guarded grid map,
+   NaN-safe hit test `!(d >= 0.001)`, **MATS glow: slots/grid via accumulate_glow,
+   arch via arch_glow(ArchParams)**) → material 3-way: arch ids 1..5 →
+   `arch_material(ArchParams)`; in-library → `lookup_scene_material(mats, id,
+   mats_len)`; else grid-header fallback → per-material gate
+   (`min(MATS/Arch gate, global gate)`) → normal (3 dist-calls using march
+   `hit_d`) → shadow (24 steps) → AO → Cook-Torrance ×3 lights → optional
+   1-bounce reflection (≤32 steps, same MATS path) → glow + fog + ACES →
+   write 3 floats.
 
-## 12. Version / Precision Switch
+## 5. Scene evaluation model (G §7, §8, §9)
 
-`gpu.rs`:
-```rust
-pub type GpuFloat = f32;  // single place to swap to f16 later
-```
-All launch structs and packing use `GpuFloat`. **Never hard-code `f32` in kernel signatures** — use the generic `F: Float`.
+- **Space fold**: `p − cell·floor((p+half)/cell)` applied (a) globally for the
+  architecture and (b) per-slot after inverse rotation. Consequence: each slot
+  object exists in EVERY fold cell (`offset + k·cell`). **Never** add a
+  bounding-sphere skip on the un-folded `shifted_p` — it would delete far
+  copies (documented rejection, G §14). Legal early-outs only inside
+  `evaluate_dynamic_*` on the finite `p_slot`.
+- **Slot loop cost**: runs in EVERY of the ~170 SDF evaluations per pixel
+  (100 march + 24 shadow + 5 AO + ~36 normals/reflection). Per slot per
+  evaluation: 9 FMA (matrix, after Opt A) + 3 div+floor (fold) + primitive
+  trig. Materials (4 floats + 8 accumulator ops) only read when `d_obj < 0.5`.
+- **Grid objects**: two-stage guard — `objects_min_bound_distance` (header-only
+  sphere lower bound) gates the 4 MB trilinear voxel sampling. Grid headers
+  still carry Euler angles (6 sin/cos when inside the sphere — rare by design).
 
----
+## 6. Adding a feature end-to-end (G §17 checklist)
 
-**Follow this architecture and the GUI skill, and every new feature will integrate cleanly, compile, and run.**
+1. Kernel helper: `#[cube]`, generic `F: Float`, `F::new(...)` literals,
+   turbofish constructors (`Vec3::<F>::new`), no early `return` mid-function.
+2. New slot type: add `evaluate_dynamic_*` + dispatch in **both** loops
+   (`scene_sdf` AND `scene_sdf_dist`).
+3. New param: launch-struct field (types.rs, exact order) + `*_launch()` packer
+   (app_state.rs) + kernel usage.
+4. New buffer: constants (`*_COUNT`/`*_BYTES`) + handle + alloc + write +
+   TensorArg in gpu_iced.rs; thread the param through all intermediate
+   signatures (scene_sdf, scene_sdf_dist, shadows, ao, reflection, normals).
+5. GUI: use skill `sdf-gui-mechanism`.
+6. Verify: `cargo check` → `cargo run --release --bin test_kernel_launch`
+   (expect ≈99% non-black, Ø-luminance ~0.17) → visual `sdf_demo_iced`.
+7. **Update the guide (G §18) + this skill if facts moved.**
+
+## 7. CubeCL gotchas (G §1, §16)
+
+- E0283 on helper call → turbofish the generic: `blend::<F>(...)`.
+- Struct assign in expand context (E0599 `__expand_assign_method`) → copy
+  field-by-field (pattern: main_kernel.rs hit_res copy).
+- Black output: `GpuFloat = f16` breaks the u32-word blit (G §15.1); keep f32
+  or rework `shader.wgsl` pairing.
+- Headless panic "WGPU_ADAPTER muss ... initialisiert sein" → call
+  `gpu_iced::set_wgpu_adapter(instance, adapter)` before `SdfPipeline::new`
+  (test_kernel_launch.rs does this).
+- Per-function FastMath: everything except `AllowContraction`
+  (contraction causes surface acne in SDF marching) (G §15.3).
+
+## 8. Optimization state (G §14, OPTIMIZATION_STRATEGY.md, MATERIAL_ID_FEATURE.md)
+
+Implemented: **A** matrix precompute (rotations stride 9, verified 2.8e-14),
+**C** lazy material reads, **E** hit recycling + `scene_sdf_normal_offsets`,
+**MATS v2** material system (slot-object-style library: 5 starter materials,
+"+ New" button grows it, sliders edit selected material, dropdown assignment
+in Obj/SDF tabs; arch materials packed in ArchParams — immediately visual;
+uniform PBR + emissive glow for arch/slots/grid, per-material reflection gate),
+RENDER_SCALE=0.25. Rejected: scene-level bounding skip (fold semantics),
+f16/N-vectorization as FPS levers, pillar_holes skip. Full rationale:
+`OPTIMIZATION_STRATEGY.md`; material system: `MATERIAL_ID_FEATURE.md`.
