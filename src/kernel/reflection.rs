@@ -72,8 +72,16 @@ pub fn trace_reflection<F: Float>(
             if plan_res.d < d {
                 d = plan_res.d;
                 step_source = select(plan_res.mat_id > F::new(1.5), u32::new(3), u32::new(2));
-                hit_mat_id = plan_res.mat_id;
-                step_mat_id = plan_res.mat_id;
+                // 🟢 MATS v2: Grid-mat_id (21+slot) → Bibliotheks-ID übersetzen.
+                let grid_slot_f = (plan_res.mat_id - F::new(21.0)).max(F::new(0.0));
+                let grid_slot_us = usize::cast_from(u32::cast_from(grid_slot_f.floor().min(F::new(3.0))));
+                let mapped = F::cast_from(render.sdf_mat_ids[grid_slot_us]);
+                hit_mat_id = select(
+                    plan_res.mat_id > F::new(20.5),
+                    mapped,
+                    plan_res.mat_id,
+                );
+                step_mat_id = hit_mat_id;
             }
         }
 
@@ -89,7 +97,7 @@ pub fn trace_reflection<F: Float>(
             glow_rgb.y += kernel * arch_mat.y;
             glow_rgb.z += kernel * arch_mat.z;
         } else {
-            let glow_add = accumulate_glow::<F>(mats, step_mat_id, d, mats_len);
+let glow_add = accumulate_glow::<F>(mats, slots, materials, step_mat_id, d, mats_len);
             glow_rgb.x += glow_add.x;
             glow_rgb.y += glow_add.y;
             glow_rgb.z += glow_add.z;

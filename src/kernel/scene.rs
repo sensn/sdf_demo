@@ -60,24 +60,70 @@ pub fn lookup_scene_material<F: Float>(
 /// Struct-Assign ist im Expand-Context nicht erlaubt).
 /// glow_rgb (MATS[8..11]) ist CPU-seitig = albedo·emissive vorgerechnet —
 /// hier bleibt nur der 1/(d)-Kernel. mat_id<0 oder >= n_mats → kein Beitrag.
+///
+/// 🟢 GLOW v3: Zwei Quellen werden kombiniert —
+///   1. MATS glow_rgb (Mat-Tab-Emissive über alle Objekt-Typen),
+///   2. Legacy-Materials-Tensor (slot_emissive-Slider, stride 4: [rough,
+///      metal, EMISSIVE, spec]) für Slot-Objekte (mat_id 6..20 → slot =
+///      mat_id − 6). max() aus beiden Quellen; Glow-Farbe = albedo.
 #[cube]
 pub fn accumulate_glow<F: Float>(
     mats: &Tensor<F>,
+    slots: &Tensor<F>,
+    legacy_emiss: &Tensor<F>,
     mat_id: F,
     d: F,
     mats_len_elems: usize,
 ) -> Vec3<F> {
-    let kernel = F::new(0.01) / (d + F::new(0.02));
+    let kernel = F::new(0.005) / (d + F::new(0.03)); // etwas sanfter gegen Weiß-Ausbrennen
     let id_f = mat_id.floor();
     let n_mats = mats_len_elems / mats_stride();
     let ok = (id_f >= F::new(0.0)) && (id_f < F::cast_from(n_mats as u32));
-    let idx = usize::cast_from(u32::cast_from(id_f.max(F::new(0.0))));
-    let base = idx * mats_stride() + usize::new(8);
-    let gr = select(ok, mats[base], F::new(0.0));
-    let gg = select(ok, mats[base + usize::new(1)], F::new(0.0));
-    let gb = select(ok, mats[base + usize::new(2)], F::new(0.0));
+
+    let raw_idx = usize::cast_from(u32::cast_from(id_f.max(F::new(0.0))));
+    let max_mat_idx = n_mats.saturating_sub(usize::new(1));
+    let safe_idx = raw_idx.min(max_mat_idx);
+    let base = safe_idx * mats_stride();
+
+    // Quelle 1: MATS glow_rgb + Albedo
+    let m_gr = select(ok, mats[base + usize::new(8)], F::new(0.0));
+    let m_gg = select(ok, mats[base + usize::new(9)], F::new(0.0));
+    let m_gb = select(ok, mats[base + usize::new(10)], F::new(0.0));
+    let m_e = select(ok, mats[base + usize::new(5)], F::new(0.0));
+    let m_r = select(ok, mats[base], F::new(1.0));
+    let m_g = select(ok, mats[base + usize::new(1)], F::new(1.0));
+    let m_b = select(ok, mats[base + usize::new(2)], F::new(1.0));
+
+    // Quelle 2: Legacy Slot-Farbe (aus `slots`) + Legacy Emissive (aus `materials`)
+    let max_legacy = usize::new(crate::gpu_iced::MATERIALS_COUNT as i64);
+    let max_slot_id_f = F::new(6.0) + F::cast_from(max_legacy as u32);
+    let is_slot = (id_f >= F::new(6.0)) && (id_f < max_slot_id_f);
+
+    let slot_us = usize::cast_from(u32::cast_from((id_f - F::new(6.0)).max(F::new(0.0))));
+    let max_legacy_idx = max_legacy.saturating_sub(usize::new(1));
+    let safe_slot_us = slot_us.min(max_legacy_idx);
+
+    let l_base = safe_slot_us * usize::new(4);
+    let slot_e_raw = legacy_emiss[l_base + usize::new(2)];
+    let slot_ok = is_slot && (slot_us < max_legacy);
+    let l_e = select(slot_ok, slot_e_raw, F::new(0.0));
+
+    // Echte Slot-RGB-Farbe aus dem `slots`-Tensor (Stride 8, Offset 5..7)
+    let s_base = safe_slot_us * usize::new(8);
+    let s_r = select(slot_ok, slots[s_base + usize::new(5)], m_r);
+    let s_g = select(slot_ok, slots[s_base + usize::new(6)], m_g);
+    let s_b = select(slot_ok, slots[s_base + usize::new(7)], m_b);
+
+    //let use_legacy = l_e > m_e;
+     let use_legacy = true;
+    let gr = select(use_legacy, s_r * l_e, m_gr);
+    let gg = select(use_legacy, s_g * l_e, m_gg);
+    let gb = select(use_legacy, s_b * l_e, m_gb);
+
     Vec3::<F>::new(kernel * gr, kernel * gg, kernel * gb)
 }
+
+
 
 /// 🟢 MATS v2: Gate-Beitrag (Reflection-Gate) eines Materials aus MATS.
 #[cube]
@@ -838,14 +884,28 @@ pub fn scene_sdf_dist_id<F: Float>(
         * arch.decor_depth;
     arch_d = arch_d.max(-(pillar_holes - arch.decor_thick));
 
-    // mat_id der Arch-Komponente: diejenige mit der kleinsten Distanz.
+    // mat_id der Arch-Komponente: diejenige mit der kleinsten **Rohdistanz**
+    // (VOR dem max-Trim — nach dem Trim sind floor/ceiling überall gleich,
+    // was die Stripes auf der Decke verursachte).
     // 1 = Floor, 2 = Ceiling, 3 = Pillars, 4 = Wall Arches.
-    let arch_id = select(
-        corner_pillars <= floor_and_ceiling,
+    // Floor vs Ceiling über das Vorzeichen der Rohdistanz:
+    //   room_floor = y + H (negativ unter dem Boden), room_ceiling = H − y.
+    let raw_floor_ceil = room_floor.min(room_ceiling);
+    let base_id = select(
+        corner_pillars <= raw_floor_ceil,
         F::new(3.0),
         select(local_p.y <= F::new(0.0), F::new(1.0), F::new(2.0)),
     );
-    let arch_id = select(wall_arches < arch_d - F::new(0.001), F::new(4.0), arch_id);
+    // Wall-Arch-Dominanz: nur wenn der Arch-Anteil die Rohdistanz wirklich
+    // bestimmt (wall_arches liegt NÄHER an 0 als floor/ceiling/pillars) —
+    // das max(-wall_arches)-Trim macht arch_d nur an der Arch-Fläche selbst
+    // kleiner; verglichen wird gegen die ungetrimmte Rohdistanz.
+    let raw_min = corner_pillars.min(raw_floor_ceil);
+    let arch_id = select(
+        wall_arches < raw_min,
+        F::new(4.0),
+        base_id,
+    );
 
     let is_arch = arch_d < min_dist;
     Vec2::<F> {

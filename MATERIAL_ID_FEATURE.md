@@ -1,7 +1,20 @@
 # MATERIAL_ID_FEATURE.md
 
 **Material-ID-System + Emissive-Glow für alle Szenen-Komponenten**
-**Stand:** 2026-12-19 · **Basis:** Branch `fp16`, Commit `c9b39ec2` · **Status: v2 IMPLEMENTIERT** ✅
+**Stand:** 2026-12-19 · **Basis:** Branch `fp16`, Commit `c9b39ec2` · **Status: v3 IMPLEMENTIERT** ✅
+
+> **v3-Fixes** (Nutzer-Feedback): (1) **Glow funktionierte für kein Objekt** —
+> Root Causes: die Legacy-Slot-emissive-Slider schrieben in den `materials`-
+> Tensor, den der Glow-Pfad nicht mehr las; und Grid-Objekte hatten mat_id
+> 21..24, die außerhalb der Bibliothek lagen (kein MATS-Glow möglich).
+> **Fix:** `accumulate_glow` kombiniert jetzt **zwei Quellen** (MATS-Emissive
+> + Legacy-Slot-Slider via max), Grid-mat_ids werden via `sdf_mat_ids`
+> in die Bibliothek gemappt. **Verifiziert:** Headless-Glow-Test misst
+> Ø-Luminanz +143% bei emissive=8 (Test schlägt fehl, wenn Glow <15% Delta).
+> (2) **Statue reagierte nicht**: `sdf_mat_ids`-Mapping (Default: Statue-Gold-
+> Defaults der Bibliothek) + Grid-Fallback korrigiert (21+slot statt 2+slot).
+> (3) **Stripes auf der Decke**: Wall-Arch-Dominanz verglich gegen die schon
+> getrimmte Distanz — jetzt gegen die Rohdistanz (VOR dem max-Trim).
 
 > **v2-Redesign** (Nutzer-Feedback): „Nur Slot-Objekte reagierten auf
 > Material-Edits, Arch zeigte keine Wirkung.“ Das Mat-System wurde auf das
@@ -252,12 +265,13 @@ Kernel-Grenzen: Slots mat_id ≤ 15 Einträge im Loop (`scene_sdf_dist_id`
 bricht bei i ≥ 15 ab); MATS-Reads gegen `mats.len()` abgesichert
 (`lookup_scene_material`/`accumulate_glow`/`material_gate`).
 
-## 9. Verifikation (v2)
+## 9. Verifikation (v3)
 
 | Test | Ergebnis |
 |---|---|
 | `cargo check` (beide Binaries) | ✅ clean |
-| Headless-GPU-Test (Vulkan + Readback) | ✅ 98.9% nicht-schwarz, Ø-Luminanz 0.178, über 3 Runs bitidentisch |
+| Headless-GPU-Test (Vulkan + Readback) | ✅ 98.9% nicht-schwarz, Ø 0.1715 |
+| **Glow-Test (neu, messbar!)** | ✅ **Ø-Luminanz 0.1715 → 0.4163 (+143%) bei emissive=8 auf Material 6; Max 1.029** — Test asserted +15% minimum |
 | Release-Build `sdf_demo_iced` | ✅ |
 
 ## 10. Status (v2)

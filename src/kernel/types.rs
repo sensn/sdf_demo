@@ -258,9 +258,11 @@ pub struct RenderSettings<F: Float> {
     // (Arch/Slots tragen ihr Gate in der MATS-Tabelle; hier nur der Grid-Fallback,
     // damit der Grid-Pfad ohne MATS-Lookup funktioniert.)
     pub sdf_reflection_gate: F,
-    // 🟢 MATS v2: 15 Slot→Material-Assignments (mat_id pro Slot; der Slot-Loop
-    // im Kernel setzt damit die Material-Mix-Quelle und die Hit-mat_id).
+    // 🟢 MATS v2: 15 Slot-Assignments (slot i → Bibliotheks-Index).
     pub slot_mat_ids: [u32; 15],
+    // 🟢 MATS v2: 4 SDF-Grid-Assignments (grid i → Bibliotheks-Index).
+    // Kernel übersetzt Grid-mat_id (21+slot) → Bibliotheks-ID via sdf_mat_ids.
+    pub sdf_mat_ids: [u32; 4],
 }
 
 

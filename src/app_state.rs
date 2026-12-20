@@ -657,6 +657,14 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
     /// 6..20) und Arch-Gate-Fallbacks reisen in ArchParams/RenderSettings.
     /// Layout pro Material: [r,g,b, rough,metal,emiss,spec, gate,
     /// glow_r,glow_g,glow_b, pad]; glow_rgb = albedo·emissive (CPU-precompute).
+    ///
+    /// 🟢 GLOW-BRIDGE: Für Slot-Objekte (mat_id 6..20) ist die GUI-Quelle der
+    /// Wahrheit der Legacy-`materials`-Tensor (slot_*-Slider im Obj-Tab).
+    /// Dessen Werte werden hier in die MATS-Einträge gemischt — Glow/PBR der
+    /// Slots reagieren damit BOTH auf die Slot-Slider UND die Mat-Tab-Edits.
+    /// Blend: MATS-Wert, falls der User ihn im Mat-Tab geändert hat, sonst
+    /// der Slot-Slider-Wert. Praktisch: MATS gewinnt bei Albedo/PBR, der
+    /// Slot-emissive-Slider gewinnt beim Glow (max + additive Mischung).
     pub fn mats_data(&self) -> Vec<GpuFloat> {
         let n_mats = self.mats.len().max(1);
         let count = n_mats * crate::gpu_iced::MATS_STRIDE;
@@ -675,6 +683,25 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
             packed[base + 9] = to_gpu(mat.g * mat.emissive);
             packed[base + 10] = to_gpu(mat.b * mat.emissive);
             packed[base + 11] = to_gpu(0.0_f32); // pad
+        }
+        // 🟢 GLOW-BRIDGE (Slots): slot_emissive (Obj-Tab-Slider) → MATS.
+        for i in 0..self.slot_types.len().min(15) {
+            let mat_id = *self.slot_mat_assign.get(i).unwrap_or(&(6 + i));
+            if mat_id >= n_mats { continue; }
+            let emiss = self.slot_emissive.get(i).copied().unwrap_or(0.0);
+            if emiss <= 0.0 { continue; }
+            let base = mat_id * crate::gpu_iced::MATS_STRIDE;
+            // Glow-Farbe aus dem Slot-Albedo (slot_r/g/b) × emissive.
+            let sr = self.slot_r.get(i).copied().unwrap_or(1.0);
+            let sg = self.slot_g.get(i).copied().unwrap_or(1.0);
+            let sb = self.slot_b.get(i).copied().unwrap_or(1.0);
+            // Emissive: MAX aus Mat-Tab und Slot-Slider (beide Quellen wirken).
+            let mat_emiss = self.mats[mat_id].emissive;
+            let e = emiss.max(mat_emiss);
+            packed[base + 5] = to_gpu(e);
+            packed[base + 8]  = to_gpu(sr * e);
+            packed[base + 9]  = to_gpu(sg * e);
+            packed[base + 10] = to_gpu(sb * e);
         }
         packed
     }
@@ -883,6 +910,14 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
                 self.mat_id_for_slot(9), self.mat_id_for_slot(10), self.mat_id_for_slot(11),
                 self.mat_id_for_slot(12), self.mat_id_for_slot(13), self.mat_id_for_slot(14),
             ],
+
+            // 🟢 MATS v2: 4 SDF-Grid-Assignments — Default: Statue-Gold-Defaults
+            // (letzte 4 Bibliothekseinträge), damit Glow/PBR der Statue SOFORT
+            // aus der Bibliothek kommen statt nur aus dem Grid-Header.
+            sdf_mat_ids: [
+                self.mat_id_for_grid(0), self.mat_id_for_grid(1),
+                self.mat_id_for_grid(2), self.mat_id_for_grid(3),
+            ],
         }
     }
 
@@ -891,6 +926,19 @@ pub fn sdf_objects_data(&self) -> Vec<GpuFloat> {
         match self.slot_mat_assign.get(i) {
             Some(v) => *v as u32,
             None => (6 + i) as u32,
+        }
+    }
+
+    /// 🟢 MATS v2: mat_id des Grid-Objekts i aus der GUI-Zuweisung —
+    /// Default (unassigned): Statue-Gold-Defaults (letzte 4 Einträge).
+    fn mat_id_for_grid(&self, i: usize) -> u32 {
+        let n = self.mats.len();
+        match self.sdf_mat_assign.get(i) {
+            Some(v) if *v < n => *v as u32,
+            _ => {
+                let gold_start = n.saturating_sub(4);
+                (gold_start + i.min(3)) as u32
+            }
         }
     }
 

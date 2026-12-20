@@ -210,6 +210,11 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
         // 🟢 MATS v2: Grenze der Bibliothek (Elemente) für sichere MATS-Reads.
         let mats_len = mats.len();
         
+        let mut glow_r = F::new(0.0);
+        let mut glow_g = F::new(0.0);
+        let mut glow_b = F::new(0.0);
+
+        
         loop {
             if ray_step >= u32::new(100) {
                 break;
@@ -227,7 +232,7 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
                 arch.clone(), fold.clone(), render.slot_mat_ids
             );
             let mut d = step_hit.d;
-            let mut step_mat_id = step_hit.mat_id;
+                       let mut step_mat_id = step_hit.mat_id;
             let mut step_source = u32::new(1);
 
             // 2) Grid-Slots NUR sampeln, wenn sie überhaupt näher sein könnten.
@@ -243,28 +248,54 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
                 );
                 if plan_res.d < d {
                     d = plan_res.d;
-                    // 3 = echtes Grid (MATS 21+slot), 2 = nur Bounding-Shell.
+                    // 3 = echtes Grid (MATS via sdf_mat_ids), 2 = Bounding-Shell.
                     step_source = select(plan_res.mat_id > F::new(1.5), u32::new(3), u32::new(2));
-                    hit_mat_id = plan_res.mat_id;
-                    step_mat_id = plan_res.mat_id;
+                    // 🟢 MATS v2: Grid-mat_id (21+slot) → Bibliotheks-ID übersetzen:
+                    // slot = mat_id − 21; danach slot_mat_ids-Semantik (Arch = 1..5
+                    // bleibt, Shell = 0 bleibt).
+                    let grid_slot_f = (plan_res.mat_id - F::new(21.0)).max(F::new(0.0));
+                    let grid_slot_us = usize::cast_from(u32::cast_from(grid_slot_f.floor().min(F::new(3.0))));
+                    let mapped = F::cast_from(render.sdf_mat_ids[grid_slot_us]);
+                    hit_mat_id = plan_res.mat_id;           // Roh-ID für Header-Fallback
+                    step_mat_id = select(
+                        plan_res.mat_id > F::new(20.5),
+                        mapped,
+                        plan_res.mat_id,
+                    );
                 }
             }
 
-            // 3) Glow-Akkumulation: 🟢 MATS v2 — Slot/Grid über MATS (mit
-            //    mats_len-Grenze), Arch aus den ArchParams-Material-Floats
-            //    (gleiche 12er-Layout-Semantik, keine MATS-Reads nötig).
-            if step_source == u32::new(1) || step_source == u32::new(3) {
-                let glow_add = accumulate_glow::<F>(mats, step_mat_id, d, mats_len);
-                glow_rgb.x += glow_add.x;
-                glow_rgb.y += glow_add.y;
-                glow_rgb.z += glow_add.z;
-            } else {
-                // Bounding-Shell (source 2): arch_mat_id 1..4 bestimmen.
-                let arch_mat = arch_glow::<F>(arch.clone(), step_mat_id);
-                let kernel = F::new(0.01) / (d + F::new(0.02));
-                glow_rgb.x += kernel * arch_mat.x;
-                glow_rgb.y += kernel * arch_mat.y;
-                glow_rgb.z += kernel * arch_mat.z;
+            // 3) Glow-Akkumulation: 🟢 GLOW v3 — Routing exakt wie beim Treffer-Material!
+            //    Primitive Register (glow_r/g/b) statt Struct-Mutation (CubeCL Expand-Safety).
+            let is_shell = step_source == u32::new(2);
+            let is_arch_step = (step_mat_id >= F::new(0.5)) && (step_mat_id < F::new(5.5));
+            let n_mats_step_f: F = F::cast_from((mats_len / mats_stride()) as u32);
+            let is_in_mats_step = (step_mat_id >= F::new(5.5)) && (step_mat_id < n_mats_step_f);
+
+            if !is_shell {
+                if is_arch_step {
+                    // A) Architektur-Komponenten (mat_id 1..5) aus ArchParams
+                    let arch_mat = arch_glow::<F>(arch.clone(), step_mat_id);
+                    let kernel = F::new(0.01) / (d + F::new(0.02));
+                    glow_r += kernel * arch_mat.x;
+                    glow_g += kernel * arch_mat.y;
+                    glow_b += kernel * arch_mat.z;
+                } else if is_in_mats_step {
+                    // B) Slot-Objekte (6..20) & gemappte Grid-Objekte (21..24 -> mapped)
+let glow_add = accumulate_glow::<F>(mats, slots, materials, step_mat_id, d, mats_len);
+
+
+                    glow_r += glow_add.x;
+                    glow_g += glow_add.y;
+                    glow_b += glow_add.z;
+                } else if step_source == u32::new(3) {
+                    // C) Grid-Objekt ohne MATS-Zuweisung -> Header-PBR-Fallback
+                    let m = sdf_object_pbr::<F>(objects, hit_mat_id);
+                    let kernel = F::new(0.01) / (d + F::new(0.02));
+                    glow_r += kernel * m.emissive * m.r;
+                    glow_g += kernel * m.emissive * m.g;
+                    glow_b += kernel * m.emissive * m.b;
+                }
             }
 
             // 4) NaN-sicherer Hit-Test (CubeCL #2121): `!(d >= eps)` ist wahr,
@@ -295,7 +326,7 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
         let mut final_color_y = bg_g;
         let mut final_color_z = bg_b;
 
-        if hit_dist < F::new(40.0) {
+                if hit_dist < F::new(40.0) {
             let p = ro.add(final_rd.scale(hit_dist));
             
             // 🟢 MATS v2: Material am Treffer — Arch-Komponenten (1..5) direkt
@@ -320,7 +351,7 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
             let mut hit_emiss = F::new(0.0);
             let mut hit_spec = F::new(0.5);
 
-            if hit_mat_source_arch {
+                       if hit_mat_source_arch {
                 let m = arch_material::<F>(arch.clone(), hit_mat_id_march);
                 hit_r = m.r;
                 hit_g = m.g;
@@ -338,6 +369,27 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
                 hit_metal = m.metallic;
                 hit_emiss = m.emissive;
                 hit_spec = m.specular;
+
+                // 🟢 GLOW v3: Legacy slot_emissive (Obj-Tab-Slider) dynamisch einmischen —
+                // max mit dem MATS-Emissive, damit beide GUI-Quellen wirken.
+                let max_legacy_slots = materials.len() / usize::new(4);
+                //let max_legacy_slots = usize::new(MATERIALS_COUNT);
+                let max_slot_id_f = F::new(6.0) + F::cast_from(max_legacy_slots as u32);
+
+                let is_slot_hit = (hit_mat_id_march >= F::new(6.0))
+                    && (hit_mat_id_march < max_slot_id_f);
+
+                let slot_us = usize::cast_from(u32::cast_from(
+                    (hit_mat_id_march - F::new(6.0)).max(F::new(0.0)).floor(),
+                ));
+
+                // Index vor dem Buffer-Read sicher begrenzen (verhindert GPU Out-of-Bounds)
+                let max_valid_idx = max_legacy_slots.saturating_sub(usize::new(1));
+                let safe_slot_us = slot_us.min(max_valid_idx);
+
+                let l_e_raw = materials[safe_slot_us * usize::new(4) + usize::new(2)];
+                let l_e = select(is_slot_hit && (slot_us < max_legacy_slots), l_e_raw, F::new(0.0));
+                hit_emiss = hit_emiss.max(l_e);
             } else {
                 // Grid-Objekt ohne Bibliotheks-Zuweisung: Header-PBR-Fallback.
                 let m = sdf_object_pbr::<F>(objects, hit_mat_id);
@@ -388,7 +440,7 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
             let normal = Vec3::<F>::new(n_x, n_y, n_z);
 
             // 🟢 TENSOR 4: Key-Licht-Position dynamisch aus dem Umwelt-Register
-                                 let fill_light_pos = Vec3::<F>::new(F::new(-5.0), F::new(3.0), F::new(-3.0));
+            let fill_light_pos = Vec3::<F>::new(F::new(-5.0), F::new(3.0), F::new(-3.0));
             let rim_light_pos = Vec3::<F>::new(F::new(0.0), F::new(6.0), F::new(5.0));
 
             let key_dir = key_light_pos.sub(p.clone()).normalize();
@@ -486,7 +538,7 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
             if hit_rough < effective_gate {
                 let refl_dir = final_rd.sub(normal.scale(F::new(2.0) * final_rd.dot(normal.clone()))).normalize();
 
-                               // 💡 KORREKTUR: Reicht `slots/materials/rotations` statt der Slices an trace_reflection weiter
+                // 💡 KORREKTUR: Reicht `slots/materials/rotations` statt der Slices an trace_reflection weiter
                 let refl_color = trace_reflection::<F>(
                     p.add(normal.scale(F::new(0.02))),
                     refl_dir,
@@ -515,12 +567,15 @@ pub fn raymarch_sdf_kernel<F: Float + LaunchArg, N: Size>(
                 final_color_z += refl_color.z * refl_strength;
             }
         }
-        // 🟢 PLAN STEP 6: Glow-Anteil addieren (Vec3-Akkumulator aus dem Marsch)
-        final_color_x += glow_rgb.x;
-        final_color_y += glow_rgb.y;
-        final_color_z += glow_rgb.z;
-
-        // =====================================================================
+        // 🟢 PLAN STEP 6: Glow-Anteil addieren (primitive Register statt Struct-Mutation)
+       /* final_color_x += glow_r;
+        final_color_y += glow_g;
+        final_color_z += glow_b;  */
+        
+        final_color_x += glow_r.min(F::new(1.5));
+final_color_y += glow_g.min(F::new(1.5));
+final_color_z += glow_b.min(F::new(1.5));
+ //=====================================================================
         // 🟢 PLAN STEP 7: VOLUMETRISCHER NEBEL (Beer-Lambert-Integration)
         // =====================================================================
         let mut fog_transmittance = F::new(1.0);

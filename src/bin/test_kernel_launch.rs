@@ -93,5 +93,53 @@ async fn main() {
         100.0 * non_black as f32 / n as f32
     );
     assert!(max_v > 0.05, "Output ist komplett schwarz — Kernel defekt?");
+
+    // 🟢 GLOW v3: Emissives Material setzen und Glow-Messung prüfen.
+    // Material 6 (Crystal Red, Slot 0) bekommt emissive=8 → der volumetrische
+    // Glow (0.01/(d+0.02)·albedo·emissive) muss die Ø-Luminanz deutlich
+    // anheben (Crystal steht bei (0,-1.8,0) vor der Kamera).
+    let state_glow = Arc::new(Mutex::new({
+        let mut s = ApplicationState::default();
+        // Mat-Tab-Quelle: Material 6 emissive hoch.
+        s.mats[6].emissive = 8.0;
+        // Legacy-Quelle: Slot-0-Slider ebenfalls (max-Logik im Kernel).
+        s.slot_emissive[0] = 8.0;
+        s
+    }));
+    {
+        let s = state_glow.lock().unwrap();
+        pipeline.write_state_buffers(&s);
+        pipeline.launch_kernel(width, height, &s, 0.0);
+    }
+    let pixels_glow = pipeline
+        .client
+        .read_async(vec![pipeline.output_handle.clone()])
+        .await
+        .expect("Glow-Readback fehlgeschlagen");
+    let floats_glow: &[f32] = bytemuck::cast_slice(&pixels_glow[0]);
+    let mut sum_glow = 0.0f32;
+    let mut max_glow = 0.0f32;
+    for px in 0..n {
+        let (r, g, b) = (
+            floats_glow[3 * px],
+            floats_glow[3 * px + 1],
+            floats_glow[3 * px + 2],
+        );
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        sum_glow += lum;
+        if lum > max_glow {
+            max_glow = lum;
+        }
+    }
+    let avg_glow = sum_glow / n as f32;
+    println!(
+        "Glow-Test: Ø-Luminanz {avg_glow:.4} (Baseline {avg:.4}), Max: {max_glow:.3} — Delta {:+.4}",
+        avg_glow - avg
+    );
+    assert!(
+        avg_glow > avg * 1.15,
+        "Glow wirkt nicht: Ø-Luminanz {avg:.4} → {avg_glow:.4} (erwartet +15%)"
+    );
+
     println!("✅ Headless-Launch OK — Kernel kompilierte fehlerfrei (WGSL-Codegen)");
 }

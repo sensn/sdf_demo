@@ -156,7 +156,8 @@ pub fn objects_min_bound_distance<F: Float>(
     min_d
 }
 
-/// Material des Grid-Treffers aus dem Slot-Header: `mat_id = 2 + slot`.
+/// Material des Grid-Treffers: mat_id = 2 + slot → **21 + slot** (MATS v2:
+/// Grid-Objekte liegen bei 21..24 in der Material-Bibliothek).
 /// mat_id 0 = Bounding-Shell (kein echter Treffer) → PBR-Neutralwerte.
 #[cube]
 pub fn sdf_object_pbr<F: Float>(objects: &Tensor<F>, mat_id: F) -> SdfResult<F> {
@@ -168,9 +169,9 @@ pub fn sdf_object_pbr<F: Float>(objects: &Tensor<F>, mat_id: F) -> SdfResult<F> 
     let mut emiss = F::new(0.0);
     let mut spec = F::new(0.5);
 
-    // Slot-Index aus mat_id (2.0 + i); außerhalb [2, 2+N) → neutral.
-    let slot_f = mat_id - F::new(2.0);
-    let slot_ok = (slot_f >= F::new(0.0)) & (slot_f < F::cast_from(MAX_SDF_OBJECTS as f32));
+    // Slot-Index aus mat_id (21.0 + i); außerhalb [21, 21+N) → neutral.
+    let slot_f = mat_id - F::new(21.0);
+    let slot_ok = (slot_f >= F::new(0.0)) && (slot_f < F::cast_from(MAX_SDF_OBJECTS as f32));
     if slot_ok {
         let slot_us = usize::cast_from(u32::cast_from(slot_f.floor()));
         let hdr = slot_us * usize::cast_from(SDF_HEADER_STRIDE);
@@ -262,7 +263,9 @@ pub fn scene_map_with_material<F: Float>(
                 let d_obj = sample_sdf_grid::<F>(rotated, objects, g_start, res, size);
                 if d_obj < d_scene {
                     d_scene = d_obj;
-                    mat_id = F::new(2.0) + F::cast_from(slot as u32);
+                    // 🟢 MATS v2: Grid-Objekte liegen bei mat_id 21+slot
+                    // (Bibliothek-Bereich; Fallback via sdf_object_pbr(21+slot)).
+                    mat_id = F::new(21.0) + F::cast_from(slot as u32);
                 }
             } else if use_sphere_bound {
                 // Bounding-Shell als grobe Distanz (nur Primärmarch).

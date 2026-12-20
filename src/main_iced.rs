@@ -906,6 +906,14 @@ event::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
             s.current_selected_slot = i;
             s.slot_types[i] = if s.slot_types[i] == 3.0 { 0.0 } else { s.slot_types[i] + 1.0 };
             update_slot_color(s, i);
+            // 🟢 MATS v2: Slot-Farb-Defaults spiegeln ins zugewiesene Material,
+            // damit Farbe/Albedo der Slots mit der Bibliothek konsistent bleibt.
+            let mat_id = *s.slot_mat_assign.get(i).unwrap_or(&(6 + i));
+            if let Some(mat) = s.mats.get_mut(mat_id) {
+                mat.r = s.slot_r.get(i).copied().unwrap_or(1.0);
+                mat.g = s.slot_g.get(i).copied().unwrap_or(1.0);
+                mat.b = s.slot_b.get(i).copied().unwrap_or(1.0);
+            }
         }
     }
 
@@ -929,10 +937,22 @@ event::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
             s.slot_rot_y.push(0.0);
             s.slot_rot_z.push(0.0);
             s.active_slots_count = s.slot_types.len() as f32;
+            // 🟢 MATS v2: auch das Assignment-Array auf 6 Einträge wachsen
+            // lassen (Default mat_id = 6+5 = 11 = Default Grey).
+            while s.slot_mat_assign.len() < s.slot_types.len() {
+                s.slot_mat_assign.push(6 + s.slot_mat_assign.len());
+            }
         } else {
             s.current_selected_slot = 5;
             s.slot_types[5] = if s.slot_types[5] == 3.0 { 0.0 } else { s.slot_types[5] + 1.0 };
             update_slot_color(s, 5);
+            // 🟢 MATS v2: Farb-Sync wie in cycle_slot.
+            let mat_id = *s.slot_mat_assign.get(5).unwrap_or(&11);
+            if let Some(mat) = s.mats.get_mut(mat_id) {
+                mat.r = s.slot_r.get(5).copied().unwrap_or(1.0);
+                mat.g = s.slot_g.get(5).copied().unwrap_or(1.0);
+                mat.b = s.slot_b.get(5).copied().unwrap_or(1.0);
+            }
         }
     }
 }
